@@ -488,6 +488,38 @@ class Agent:
         return out
 
     # ---------------- conversation ----------------
+    @staticmethod
+    def _clean_blocks(blocks: list[dict]) -> list[dict]:
+        """Echo back only what the API accepts: non-empty text and tool_use blocks, minus extra response fields."""
+        out = []
+        for b in blocks:
+            if b.get("type") == "text" and (b.get("text") or "").strip():
+                out.append({"type": "text", "text": b["text"]})
+            elif b.get("type") == "tool_use":
+                out.append({"type": "tool_use", "id": b["id"], "name": b["name"], "input": b.get("input") or {}})
+        return out
+
+    async def _call(self, http: httpx.AsyncClient, tools: list, messages: list) -> httpx.Response:
+        def post():
+            return http.post(API_URL, headers={"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                             json={"model": self.model, "max_tokens": 4000, "system": self.system(), "tools": tools, "messages": messages})
+        r = await post()
+        if r.status_code == 400:
+            log.error("Claude API 400: %s", r.text[:2000])
+            # Most 400s here are an image the API couldn't fetch or read (expired Discord link, odd format).
+            # Swap images for a note and try once more rather than failing the whole question.
+            swapped = False
+            for m in messages:
+                if isinstance(m.get("content"), list):
+                    for i, b in enumerate(m["content"]):
+                        if b.get("type") == "image":
+                            m["content"][i] = {"type": "text", "text": "[screenshot couldn't be loaded]"}
+                            swapped = True
+            if swapped:
+                r = await post()
+        r.raise_for_status()
+        return r
+
     async def answer(self, msg: discord.Message, history: list[dict], question: str) -> str:
         if not self.notes:
             await self.refresh_notes()
@@ -503,12 +535,10 @@ class Agent:
         self.proposed = 0
         async with httpx.AsyncClient(timeout=120) as http:
             for _ in range(8):
-                r = await http.post(API_URL, headers={"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                                    json={"model": self.model, "max_tokens": 4000, "system": self.system(), "tools": tools, "messages": messages})
-                r.raise_for_status()
+                r = await self._call(http, tools, messages)
                 body = r.json()
-                blocks = body.get("content", [])
-                messages.append({"role": "assistant", "content": blocks})
+                blocks = self._clean_blocks(body.get("content", []))
+                messages.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "(no text)"}]})
                 final = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
                 uses = [b for b in blocks if b.get("type") == "tool_use"]
                 if body.get("stop_reason") != "tool_use" or not uses:
@@ -523,7 +553,8 @@ class Agent:
                     except Exception as e:
                         log.exception("tool %s failed", u["name"])
                         out = f"Tool error: {type(e).__name__}"
-                    results.append({"type": "tool_result", "tool_use_id": u["id"], "content": out[:15000]})
+                    out = str(out or "Nothing found.")[:15000]
+                    results.append({"type": "tool_result", "tool_use_id": u["id"], "content": out})
                 messages.append({"role": "user", "content": results})
         if self.proposed:
             return ""  # the proposal message already says everything
