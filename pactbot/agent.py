@@ -29,7 +29,7 @@ Rules:
 - Media mode (roasts, interview questions): go hard, but only about basketball, stats and league drama. No slurs, nothing about anyone's real life, looks, family or money.
 
 Updating the site:
-- You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts a summary and a commissioner or the site owner must react {good} to approve. Say that plainly; don't claim the site is updated.
+- You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts a summary and a commissioner or the site owner must react {good} to approve. Don't claim the site is updated. When you propose, put your checks (duplicate, totals, teams, greyed-out players, anything uncertain) in the tool's notes field: the proposal is the only message posted, and any other text you write that turn is dropped.
 - Screenshots can come attached to the message, on the message they replied to, or from every screenshot posted in the channel in the last two days that doesn't have a check-mark reaction yet (the bot fetches those automatically when asked to add or read games, and checks them off once a game from them is published). If the images you got don't look like what they meant, say so.
 - When box score screenshots are attached and someone asks to add them, read every line carefully: team score, then for each player in screenshot order: gamertag, grade, PTS, REB, AST, STL, BLK, TO, FGM/FGA, 3PM/3PA, FTM/FTA. Note anyone shown greyed out. One add_game call per game. Skip exact duplicate screenshots, and skip any game already on the site (same two teams and same final score as a game in the latest games list or the games tool). Identify the team by its players (crew names in the screenshot are unreliable). Ask for the date if nobody gave one.
 - Other edits (transactions, contracts, awards, site design) still go through omgimsobricked's Claude chat; say so if asked.
@@ -60,6 +60,8 @@ class Agent:
             if os.environ.get("LEAGUE_DATA_URL") else "")
         self.notes = ""
         self.pending: dict[int, dict] = {}  # approval message id -> proposed change
+        self._pending_loaded = False
+        self.proposed = 0
 
     # ---------------- context ----------------
     def hidden(self) -> dict:
@@ -126,7 +128,7 @@ class Agent:
                      "greyed": {"type": "boolean", "description": "Shown greyed out in the box score"}},
                      "required": ["p", "g", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft"]}}},
                  "required": ["team", "pts", "players"]}},
-             "notes": {"type": "string", "description": "Anything uncertain you want the approver to check"}},
+             "notes": {"type": "string", "description": "Everything the approver should know, in a few short lines: duplicate check, totals check, crew names vs teams, who was greyed out, anything uncertain. This is the only place it appears; you won't post a separate reply."}},
              "required": ["date", "sides"]}},
         {"name": "grade_out", "description": "Propose zeroing a player who was greyed out in a game (stats to 0, grade F; team score unchanged). Needs approval.",
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "player": {"type": "string"}}, "required": ["label", "player"]}},
@@ -255,7 +257,8 @@ class Agent:
             for sd in a["sides"]:
                 tot = sum(int(p["pts"]) for p in sd["players"])
                 warn = "" if tot == sd["pts"] else f"  ⚠️ players add to {tot}"
-                lines.append(f"__{sd['team']}__ ({sd.get('crew', '')}) {sd['pts']}{warn}")
+                crew = f" ({sd['crew']})" if sd.get("crew") else ""
+                lines.append(f"__{sd['team']}__{crew} {sd['pts']}{warn}")
                 for i, p in enumerate(sd["players"]):
                     g = " **greyed: will be zeroed**" if p.get("greyed") else ""
                     lines.append(f"{['PG','SG','SF','PF','C'][min(i,4)]} {p['p']} {p['g']} {p['pts']}/{p['reb']}/{p['ast']} {p['stl']}s {p['blk']}b {p['to']}to {p['fg']} {p['tp']} {p['ft']}{g}")
@@ -270,7 +273,11 @@ class Agent:
         if not self.gh_token:
             return "Site updates aren't set up (no GITHUB_TOKEN). Tell them to send it to omgimsobricked."
         text = self.describe(kind, a) + f"\n\nReact {GOOD} to publish or {BAD} to cancel (cutcarter or omgimsobricked)."
-        m = await msg.channel.send(text[:1990], allowed_mentions=discord.AllowedMentions.none())
+        try:
+            m = await msg.reply(text[:1990], mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            m = await msg.channel.send(text[:1990], allowed_mentions=discord.AllowedMentions.none())
+        self.proposed += 1
         try:
             await m.add_reaction(GOOD)
             await m.add_reaction(BAD)
@@ -278,7 +285,55 @@ class Agent:
             log.warning("Missing Add Reactions permission; approvers can still add the reactions themselves")
         self.pending[m.id] = {"kind": kind, "args": a, "by": msg.author.name,
                               "sources": [(x.channel.id, x.id) for x in getattr(self, "sources", [])] if kind == "add_game" else []}
-        return "Proposal posted; waiting for approval. Tell the user to check it and react."
+        await self.save_pending()
+        return ("Proposal posted as its own message with the full details and your notes. Do not repeat or summarize it; "
+                "your final text is discarded when a proposal was posted.")
+
+    # Pending approvals live on a separate branch of the site repo so a redeploy doesn't lose them
+    # (the site only rebuilds on pushes to main).
+    STATE_BRANCH, STATE_PATH = "bot-state", "pending.json"
+
+    async def _state(self, method: str, **kw):
+        async with httpx.AsyncClient(timeout=30) as h:
+            base = f"https://api.github.com/repos/{self.gh_repo}"
+            hd = {"Authorization": f"Bearer {self.gh_token}", "Accept": "application/vnd.github+json"}
+            if method == "GET":
+                r = await h.get(f"{base}/contents/{self.STATE_PATH}", params={"ref": self.STATE_BRANCH}, headers=hd)
+                return r.json() if r.status_code == 200 else None
+            br = await h.get(f"{base}/git/ref/heads/{self.STATE_BRANCH}", headers=hd)
+            if br.status_code == 404:  # create the branch from main the first time
+                main = (await h.get(f"{base}/git/ref/heads/main", headers=hd)).json()
+                (await h.post(f"{base}/git/refs", headers=hd, json={"ref": f"refs/heads/{self.STATE_BRANCH}", "sha": main["object"]["sha"]})).raise_for_status()
+            r = await h.put(f"{base}/contents/{self.STATE_PATH}", headers=hd, json={**kw, "branch": self.STATE_BRANCH})
+            r.raise_for_status()
+
+    async def load_pending(self) -> None:
+        if self._pending_loaded or not self.gh_token:
+            return
+        try:
+            cur = await self._state("GET")
+            if cur:
+                saved = json.loads(base64.b64decode(cur["content"]))
+                for k, v in saved.items():
+                    v["sources"] = [tuple(x) for x in v.get("sources", [])]
+                    self.pending.setdefault(int(k), v)
+            self._pending_loaded = True
+        except Exception:
+            log.exception("couldn't load pending approvals")
+
+    async def save_pending(self) -> None:
+        if not self.gh_token:
+            return
+        try:
+            await self.load_pending()
+            cur = await self._state("GET")
+            body = json.dumps({str(k): v for k, v in self.pending.items()}, indent=1, ensure_ascii=False)
+            kw = {"message": "PactBot pending approvals", "content": base64.b64encode(body.encode()).decode()}
+            if cur:
+                kw["sha"] = cur["sha"]
+            await self._state("PUT", **kw)
+        except Exception:
+            log.exception("couldn't save pending approvals (they still work until the next restart)")
 
     async def _gh(self, method: str, path: str, **kw):
         async with httpx.AsyncClient(timeout=30) as h:
@@ -333,7 +388,11 @@ class Agent:
         return msg
 
     async def on_reaction(self, payload: discord.RawReactionActionEvent, allowed) -> None:
-        if payload.message_id not in self.pending or payload.user_id == self.client.user.id:
+        if payload.user_id == self.client.user.id:
+            return
+        if payload.message_id not in self.pending:
+            await self.load_pending()
+        if payload.message_id not in self.pending:
             return
         emoji = str(payload.emoji)
         if emoji not in (GOOD, BAD):
@@ -343,6 +402,7 @@ class Agent:
             return
         channel = self.client.get_channel(payload.channel_id) or await self.client.fetch_channel(payload.channel_id)
         change = self.pending.pop(payload.message_id)
+        await self.save_pending()
         if emoji == BAD:
             await channel.send(f"Cancelled by {user.name}.")
             return
@@ -416,6 +476,7 @@ class Agent:
         messages = history + [{"role": "user", "content": content}]
         tools = self.TOOLS if self.gh_token else [t for t in self.TOOLS if t["name"] not in ("add_game", "grade_out", "set_game_date")]
         final = ""
+        self.proposed = 0
         async with httpx.AsyncClient(timeout=120) as http:
             for _ in range(8):
                 r = await http.post(API_URL, headers={"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
@@ -440,4 +501,6 @@ class Agent:
                         out = f"Tool error: {type(e).__name__}"
                     results.append({"type": "tool_result", "tool_use_id": u["id"], "content": out[:15000]})
                 messages.append({"role": "user", "content": results})
+        if self.proposed:
+            return ""  # the proposal message already says everything
         return final or "Done."

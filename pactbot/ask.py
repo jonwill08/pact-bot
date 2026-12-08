@@ -185,6 +185,8 @@ class Asker:
         except Exception as e:  # keep the bot alive on any API problem
             log.exception("Claude API call failed")
             text = f"Couldn't reach Claude right now ({type(e).__name__}). Try again in a minute."
+        if not text:
+            return  # nothing more to say (e.g. a proposal was already posted)
         try:
             for i in range(0, len(text) or 1, 1900):
                 chunk = text[i:i + 1900] or "(no answer)"
