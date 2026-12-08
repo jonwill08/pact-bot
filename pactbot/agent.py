@@ -31,7 +31,7 @@ Rules:
 Updating the site:
 - You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts a summary and a commissioner or the site owner must react {good} to approve. Say that plainly; don't claim the site is updated.
 - Screenshots can come attached to the message, on the message they replied to, or from the most recent batch posted in the channel (the bot fetches those automatically when asked to add or read games). If the images you got don't look like what they meant, say so.
-- When box score screenshots are attached and someone asks to add them, read every line carefully: team score, then for each player in screenshot order: gamertag, grade, PTS, REB, AST, STL, BLK, TO, FGM/FGA, 3PM/3PA, FTM/FTA. Note anyone shown greyed out. One add_game call per game. Skip exact duplicate screenshots. Identify the team by its players (crew names in the screenshot are unreliable). Ask for the date if nobody gave one.
+- When box score screenshots are attached and someone asks to add them, read every line carefully: team score, then for each player in screenshot order: gamertag, grade, PTS, REB, AST, STL, BLK, TO, FGM/FGA, 3PM/3PA, FTM/FTA. Note anyone shown greyed out. One add_game call per game. Skip exact duplicate screenshots, and skip any game already on the site (same two teams and same final score as a game in the latest games list or the games tool). Identify the team by its players (crew names in the screenshot are unreliable). Ask for the date if nobody gave one.
 - Other edits (transactions, contracts, awards, site design) still go through omgimsobricked's Claude chat; say so if asked.
 
 Today is {today}. Current season: {season}. Qualified this season: {qual}+ games.
@@ -362,28 +362,31 @@ class Agent:
             found = imgs(ref) + found
         if found or not self.WANTS_IMAGES.search(question):
             return found[:limit]
-        # Nothing attached: look back through the channel for screenshots posted in the last day.
+        # Nothing attached: gather every screenshot posted in the channel since the bot last published
+        # (or in the last day), even when they're spread across separate messages with chatter between.
         recent: list[str] = []
         try:
-            async for m in msg.channel.history(limit=40, before=msg):
+            async for m in msg.channel.history(limit=150, before=msg):
                 if (msg.created_at - m.created_at).total_seconds() > 86400:
                     break
                 if m.author == self.client.user:
+                    if m.content.startswith("Published:"):
+                        break
                     continue
-                if imgs(m):
-                    recent = imgs(m) + recent
-                elif recent:
-                    break  # stop at the first message without images once we've found a batch
+                recent = imgs(m) + recent
         except discord.HTTPException:
             return []
-        return recent[-limit:]
+        self.more_images = max(0, len(recent) - limit)
+        return recent[:limit]
 
     # ---------------- conversation ----------------
     async def answer(self, msg: discord.Message, history: list[dict], question: str) -> str:
         if not self.notes:
             await self.refresh_notes()
         imgs = await self.collect_images(msg, question)
-        note = f" [{len(imgs)} screenshot(s) attached, oldest first]" if imgs else ""
+        more = getattr(self, "more_images", 0)
+        self.more_images = 0
+        note = (f" [{len(imgs)} screenshot(s) attached, oldest first" + (f"; {more} more were posted after these, handle them in a second request" if more else "") + "]") if imgs else ""
         content: list[dict] = [{"type": "text", "text": f"{msg.author.name}: {question}{note}"}]
         content += [{"type": "image", "source": {"type": "url", "url": u}} for u in imgs]
         messages = history + [{"role": "user", "content": content}]
