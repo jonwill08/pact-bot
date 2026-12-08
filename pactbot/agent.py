@@ -353,6 +353,17 @@ class Agent:
             r.raise_for_status()
             return r.json()
 
+    @staticmethod
+    def _canon_team(name: str, known: set) -> str:
+        """Match whatever the model wrote ("Team Cut (cutcarter)", "cut", "Team cut") to an existing team name,
+        so a game never creates a second copy of a team in the standings."""
+        base = re.sub(r"\s*\(.*?\)\s*", " ", name).strip()
+        key = base.lower().replace("team", "").strip()
+        for t in known:
+            if t.lower().replace("team", "").strip() == key:
+                return t
+        return base if base.lower().startswith("team") else f"Team {base}"
+
     async def apply(self, change: dict, approver: str) -> str:
         path = f"games_s{self.league.current}.json" if self.league.current != "1" else "games.json"
         cur = await self._gh("GET", path)
@@ -364,8 +375,10 @@ class Agent:
             n += 1
             labels[f"game {n}"] = g
         if kind == "add_game":
+            known = {sd["team"] for g in games for sd in g["sides"]}
             sides = []
             for sd in a["sides"]:
+                sd["team"] = self._canon_team(sd["team"], known)
                 ps = []
                 for p in sd["players"]:
                     row = {k: p[k] for k in ("p", "g", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft")}
