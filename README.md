@@ -1,0 +1,131 @@
+# Pact Stats bot
+
+One Python process that does two jobs:
+
+1. **A Discord bot for the league** with slash commands: `/stats`, `/standings`, `/leaders`, `/boxscore`, `/awards`, `/roster`, `/site`.
+2. **A read-only MCP connector for Claude**, so Claude can read league channels and box score screenshots from any chat, without your computer being on.
+
+All stats come from one file, `data/league.json`. Claude updates that file after each game; the bot re-reads it every 10 minutes.
+
+---
+
+## 1. Create the Discord bot (10 minutes)
+
+1. Go to <https://discord.com/developers/applications> → **New Application** → name it (e.g. *Pact Stats*).
+2. **Bot** tab:
+   - **Reset Token** and copy it. This is `DISCORD_TOKEN`. Never post it anywhere.
+   - Turn on **Message Content Intent** (needed for the connector to read messages).
+3. **OAuth2 → URL Generator**:
+   - Scopes: `bot`, `applications.commands`
+   - Bot permissions: **View Channels**, **Read Message History**, **Send Messages**, **Embed Links**
+   - Copy the generated URL and send it to a server admin (Captain Cut). They open it and add the bot to PACT NBA2K.
+4. Optional but recommended: in the server, limit the bot's role to the **My Player** channels.
+
+Use a real bot account like this. Don't automate your personal Discord login; that breaks Discord's terms.
+
+## 2. Configure
+
+Copy `.env.example` to `.env` and fill it in:
+
+| Variable | What it is |
+|---|---|
+| `DISCORD_TOKEN` | From step 1.2 |
+| `GUILD_ID` | The server id. PACT NBA2K is `990001739761610803` |
+| `SITE_URL` | Link to the stats page, shown in every embed |
+| `LEAGUE_DATA_URL` | Raw GitHub URL of `data/league.json` (see step 4). Leave empty to use the bundled file |
+| `MCP_SECRET` | A long random string, e.g. from `python -c "import secrets;print(secrets.token_urlsafe(24))"`. Leave empty to run the bot without the connector |
+| `MCP_CATEGORIES` | Channel categories the connector may read, comma-separated. `My Player` keeps it to league channels only |
+| `PORT` | HTTP port for the connector (hosts usually set this for you) |
+
+## 3. Run it
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python tests/test_bot.py         # offline tests, no Discord needed
+python -m pactbot.main           # starts the bot (and the connector if MCP_SECRET is set)
+```
+
+Slash commands appear in the server within a minute of the bot starting.
+
+### Hosting
+
+The bot has to stay online, and the connector needs a public **HTTPS** URL. Pick a host that doesn't sleep:
+
+- **Railway** or **Fly.io**: deploy from the repo with the included `Dockerfile`, set the environment variables, and they give you an HTTPS URL. A few dollars a month at most.
+- Free tiers that spin down when idle (like Render's free plan) will take the bot offline between requests. Avoid them for this.
+
+## 4. Keep the data in GitHub
+
+1. Put this folder in a GitHub repo (public or private).
+2. Set `LEAGUE_DATA_URL` to the raw file URL, e.g. `https://raw.githubusercontent.com/<you>/pact-bot/main/data/league.json`. (For a private repo you'd need a token; a public repo is simpler. The file only has stats people already see.)
+3. When games come in, Claude updates `league.json` and commits it. The bot picks up the change within 10 minutes. If you add the repo to your Claude session, Claude can push the update itself.
+
+## 5. Connect it to Claude
+
+Your connector URL is:
+
+```
+https://<your-host>/<MCP_SECRET>/mcp
+```
+
+In claude.ai, add it as a custom connector (Settings → Connectors). If you don't see that option, your plan may not include custom connectors. The secret in the path is the only lock, so keep the full URL private and rotate `MCP_SECRET` if it leaks.
+
+Tools Claude gets (all read-only):
+
+| Tool | Does |
+|---|---|
+| `list_channels` | Lists readable channels (limited by `MCP_CATEGORIES`) |
+| `read_messages` | Messages from a channel, optionally since a date, with attachment URLs and poll results |
+| `get_image` | Fetches a Discord image attachment so Claude can read a box score |
+| `league_snapshot` | Current standings, rosters and how many games are recorded |
+
+The connector can't post, react, delete or read DMs.
+
+## Files
+
+```
+pactbot/data.py        league.json loading and stat helpers (no Discord code; unit tested)
+pactbot/commands.py    slash commands and embeds
+pactbot/mcp_server.py  the MCP connector
+pactbot/main.py        starts both
+data/league.json       the league's data: seasons, games, standings, awards, draft, rosters
+tests/test_bot.py      offline tests
+```
+
+## league.json shape
+
+```jsonc
+{
+  "league": "Pact Elite Basketball",
+  "current_season": "2",
+  "qualify_games": {"regular": 5, "playoffs": 2},
+  "aliases": {"Jonny Boy": "omgimsobricked", ...},      // Discord names -> gamertags
+  "draft": {"season": "1", "picks": {"IvFlight": [1, "Team Vee"], ...}},
+  "seasons": {
+    "1": {"status": "final", "players": [...], "po_players": [...], "games": [...],
+          "standings": [...], "awards": [...], "captains": {...}, "champion": "Team Tone"},
+    "2": {"status": "in progress", "rosters": {...}, "captains": {...}, ...}
+  }
+}
+```
+
+`players` / `po_players` hold per-game averages (`pts`, `reb`, `ast`, `stl`, `blk`, `to`, `fg`, `tp`, `ft`, `opp`, `net`, `grd`, `gp`). Each game has a `label`, `playoff` flag and two `sides` with full box score lines.
+
+## @mention answers (Claude)
+
+Tag the bot in any channel it can see ("@PACT 2K League who leads in steals?") and it answers with Claude,
+using the league data in `data/league.json`. Only Discord users listed in `ALLOWED_USER_IDS` get answers;
+everyone else is silently ignored.
+
+Extra environment variables:
+
+| Variable | What it is |
+|---|---|
+| `ANTHROPIC_API_KEY` | API key from console.anthropic.com |
+| `ALLOWED_USERNAMES` | Comma-separated Discord usernames allowed to tag the bot (e.g. `cassiusclayed,cutcarter`) |
+| `ALLOWED_USER_IDS` | Optional: numeric Discord user IDs, same purpose |
+| `ANTHROPIC_MODEL` | Optional, default `claude-haiku-5-5` |
+| `MAX_DAILY_CALLS` | Optional safety cap per day, default 200 |
+
+Say "media mode" or "roast" in the question for the roast voice.
