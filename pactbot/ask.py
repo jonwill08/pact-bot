@@ -120,10 +120,10 @@ class Asker:
         """Last few messages in the channel, so follow-up questions have context."""
         turns: list[dict] = []
         try:
-            async for m in msg.channel.history(limit=8, before=msg):
+            async for m in msg.channel.history(limit=12, before=msg):
                 if m.author == self.client.user:
                     turns.append({"role": "assistant", "content": m.content[:1500] or "(embed)"})
-                elif self.ok(m.author) and self.client.user in m.mentions:
+                elif self.ok(m.author) and self._to_me(m):
                     turns.append({"role": "user", "content": f"{m.author.display_name}: {self._clean(m)}"})
         except discord.HTTPException:
             return []
@@ -148,8 +148,15 @@ class Asker:
             text = text.replace(f"<@!{u.id}>", "" if u == self.client.user else f"@{u.display_name}")
         return text.strip()
 
+    def _to_me(self, msg: discord.Message) -> bool:
+        """Tagged, or a Discord reply to one of the bot's messages (ping on or off)."""
+        if self.client.user in msg.mentions:
+            return True
+        ref = msg.reference.resolved if msg.reference else None
+        return isinstance(ref, discord.Message) and ref.author == self.client.user
+
     async def handle(self, msg: discord.Message) -> None:
-        if msg.author.bot or self.client.user not in msg.mentions:
+        if msg.author.bot or not self._to_me(msg):
             return
         if not self.ok(msg.author):
             return  # silently ignore everyone else
