@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 import logging
 import os
 import re
@@ -521,8 +522,11 @@ class Agent:
         return r
 
     async def answer(self, msg: discord.Message, history: list[dict], question: str) -> str:
-        if not self.notes:
+        # Keep notes and league data fresh (site changes land within ~5 minutes, no restart needed).
+        if not self.notes or time.time() - getattr(self, "notes_at", 0) > 300:
             await self.refresh_notes()
+            self.notes_at = time.time()
+        self.league.maybe_refresh()
         imgs = await self.collect_images(msg, question)
         more = getattr(self, "more_images", 0)
         self.more_images = 0

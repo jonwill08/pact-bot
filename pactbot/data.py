@@ -23,7 +23,7 @@ STATS = {
 
 
 class League:
-    def __init__(self, url: str | None = None, refresh_seconds: int = 600):
+    def __init__(self, url: str | None = None, refresh_seconds: int = 300):
         self.url = url
         self.refresh_seconds = refresh_seconds
         self.raw: dict = {}
