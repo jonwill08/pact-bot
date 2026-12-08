@@ -271,8 +271,11 @@ class Agent:
             return "Site updates aren't set up (no GITHUB_TOKEN). Tell them to send it to omgimsobricked."
         text = self.describe(kind, a) + f"\n\nReact {GOOD} to publish or {BAD} to cancel (cutcarter or omgimsobricked)."
         m = await msg.channel.send(text[:1990], allowed_mentions=discord.AllowedMentions.none())
-        await m.add_reaction(GOOD)
-        await m.add_reaction(BAD)
+        try:
+            await m.add_reaction(GOOD)
+            await m.add_reaction(BAD)
+        except discord.Forbidden:
+            log.warning("Missing Add Reactions permission; approvers can still add the reactions themselves")
         self.pending[m.id] = {"kind": kind, "args": a, "by": msg.author.name,
                               "sources": [(x.channel.id, x.id) for x in getattr(self, "sources", [])] if kind == "add_game" else []}
         return "Proposal posted; waiting for approval. Tell the user to check it and react."
