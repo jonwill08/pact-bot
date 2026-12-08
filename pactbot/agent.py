@@ -29,7 +29,7 @@ Rules:
 - Media mode (roasts, interview questions): go hard, but only about basketball, stats and league drama. No slurs, nothing about anyone's real life, looks, family or money.
 
 Updating the site:
-- You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts a summary and a commissioner or the site owner must react {good} to approve. Don't claim the site is updated. When you propose, put your checks (duplicate, totals, teams, greyed-out players, anything uncertain) in the tool's notes field: the proposal is the only message posted, and any other text you write that turn is dropped.
+- You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts a summary and a commissioner or the site owner must react {good} to approve. Don't claim the site is updated. When you propose, the proposal shows only the score and each team's player of the game; use notes only for a real problem, in one short sentence. The proposal is the only message posted, and any other text you write that turn is dropped.
 - Screenshots can come attached to the message, on the message they replied to, or from every screenshot posted in the channel in the last two days that doesn't have a check-mark reaction yet (the bot fetches those automatically when asked to add or read games, and checks them off once a game from them is published). If the images you got don't look like what they meant, say so.
 - When box score screenshots are attached and someone asks to add them, read every line carefully: team score, then for each player in screenshot order: gamertag, grade, PTS, REB, AST, STL, BLK, TO, FGM/FGA, 3PM/3PA, FTM/FTA. Note anyone shown greyed out. One add_game call per game. Skip exact duplicate screenshots, and skip any game already on the site (same two teams and same final score as a game in the latest games list or the games tool). Identify the team by its players (crew names in the screenshot are unreliable). Ask for the date if nobody gave one.
 - Other edits (transactions, contracts, awards, site design) still go through omgimsobricked's Claude chat; say so if asked.
@@ -128,7 +128,7 @@ class Agent:
                      "greyed": {"type": "boolean", "description": "Shown greyed out in the box score"}},
                      "required": ["p", "g", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft"]}}},
                  "required": ["team", "pts", "players"]}},
-             "notes": {"type": "string", "description": "Everything the approver should know, in a few short lines: duplicate check, totals check, crew names vs teams, who was greyed out, anything uncertain. This is the only place it appears; you won't post a separate reply."}},
+             "notes": {"type": "string", "description": "ONE short sentence, only if something is actually wrong or uncertain (possible duplicate, unreadable stat, unsure which team). Leave it out when everything checks. Totals and greyed-out players are flagged automatically."}},
              "required": ["date", "sides"]}},
         {"name": "grade_out", "description": "Propose zeroing a player who was greyed out in a game (stats to 0, grade F; team score unchanged). Needs approval.",
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "player": {"type": "string"}}, "required": ["label", "player"]}},
@@ -253,17 +253,28 @@ class Agent:
     # ---------------- proposals and approvals ----------------
     def describe(self, kind: str, a: dict) -> str:
         if kind == "add_game":
-            lines = [f"**Add game ({a.get('date')})**: {a['sides'][0]['team']} {a['sides'][0]['pts']} - {a['sides'][1]['pts']} {a['sides'][1]['team']}"]
+            # Short on purpose: score, one player of the game per team, and warnings only when something's off.
+            def gs(p):  # game-score style: misses cost, so volume scoring doesn't win by default
+                try:
+                    m, att = (int(x) for x in str(p["fg"]).split("/"))
+                except ValueError:
+                    m = att = 0
+                return -.4 * (att - m) + int(p["pts"]) + .7 * int(p["reb"]) + .7 * int(p["ast"]) + int(p["stl"]) + .7 * int(p["blk"]) - int(p["to"])
+            s0, s1 = a["sides"][0], a["sides"][1]
+            lines = [f"**Add game ({a.get('date')})**: {s0['team']} {s0['pts']} - {s1['pts']} {s1['team']}"]
             for sd in a["sides"]:
+                live = [p for p in sd["players"] if not p.get("greyed")] or sd["players"]
+                b = max(live, key=gs)
+                extra = "".join(f", {p[k]} {lab}" for k, lab in (("stl", "stl"), ("blk", "blk")) for p in [b] if int(p[k]) >= 3)
+                lines.append(f"⭐ {b['p']} ({sd['team']}): {b['pts']} pts, {b['reb']} reb, {b['ast']} ast{extra} on {b['fg']}")
                 tot = sum(int(p["pts"]) for p in sd["players"])
-                warn = "" if tot == sd["pts"] else f"  ⚠️ players add to {tot}"
-                crew = f" ({sd['crew']})" if sd.get("crew") else ""
-                lines.append(f"__{sd['team']}__{crew} {sd['pts']}{warn}")
-                for i, p in enumerate(sd["players"]):
-                    g = " **greyed: will be zeroed**" if p.get("greyed") else ""
-                    lines.append(f"{['PG','SG','SF','PF','C'][min(i,4)]} {p['p']} {p['g']} {p['pts']}/{p['reb']}/{p['ast']} {p['stl']}s {p['blk']}b {p['to']}to {p['fg']} {p['tp']} {p['ft']}{g}")
+                if tot != int(sd["pts"]):
+                    lines.append(f"⚠️ {sd['team']} players add to {tot}, not {sd['pts']}")
+                for p in sd["players"]:
+                    if p.get("greyed"):
+                        lines.append(f"⚠️ {p['p']} was greyed out and will be zeroed")
             if a.get("notes"):
-                lines.append(f"Check: {a['notes']}")
+                lines.append(f"⚠️ {a['notes']}")
             return "\n".join(lines)
         if kind == "grade_out":
             return f"**Grade out** {a['player']} in {a['label']} (stats to 0, F; team score unchanged)"
