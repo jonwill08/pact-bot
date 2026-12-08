@@ -172,7 +172,11 @@ class Asker:
         self.count += 1
         question = self._clean(msg) or "Say hi and list what you can answer."
         messages = await self._history(msg) + [{"role": "user", "content": f"{msg.author.display_name}: {question}"}]
-        async with msg.channel.typing():
+        try:
+            await msg.channel.typing()
+        except discord.HTTPException:
+            pass  # typing indicator is cosmetic
+        if True:
             try:
                 async with httpx.AsyncClient(timeout=60) as http:
                     r = await http.post(API_URL, headers={
@@ -184,6 +188,10 @@ class Asker:
             except Exception as e:  # keep the bot alive on any API problem
                 log.exception("Claude API call failed")
                 text = f"Couldn't reach Claude right now ({type(e).__name__}). Try again in a minute."
-        for i in range(0, len(text) or 1, 1900):
-            chunk = text[i:i + 1900] or "(no answer)"
-            await msg.reply(chunk, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+        try:
+            for i in range(0, len(text) or 1, 1900):
+                chunk = text[i:i + 1900] or "(no answer)"
+                await msg.reply(chunk, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+        except discord.Forbidden:
+            log.warning("No permission to post in #%s (%s). Give the bot's role View Channel, Send Messages "
+                        "and Read Message History there.", getattr(msg.channel, "name", "?"), msg.channel.id)
