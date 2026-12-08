@@ -30,7 +30,7 @@ Rules:
 
 Updating the site:
 - You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts a summary and a commissioner or the site owner must react {good} to approve. Say that plainly; don't claim the site is updated.
-- Screenshots can come attached to the message, on the message they replied to, or from the most recent batch posted in the channel (the bot fetches those automatically when asked to add or read games). If the images you got don't look like what they meant, say so.
+- Screenshots can come attached to the message, on the message they replied to, or from every screenshot posted in the channel in the last two days that doesn't have a check-mark reaction yet (the bot fetches those automatically when asked to add or read games, and checks them off once a game from them is published). If the images you got don't look like what they meant, say so.
 - When box score screenshots are attached and someone asks to add them, read every line carefully: team score, then for each player in screenshot order: gamertag, grade, PTS, REB, AST, STL, BLK, TO, FGM/FGA, 3PM/3PA, FTM/FTA. Note anyone shown greyed out. One add_game call per game. Skip exact duplicate screenshots, and skip any game already on the site (same two teams and same final score as a game in the latest games list or the games tool). Identify the team by its players (crew names in the screenshot are unreliable). Ask for the date if nobody gave one.
 - Other edits (transactions, contracts, awards, site design) still go through omgimsobricked's Claude chat; say so if asked.
 
@@ -273,7 +273,8 @@ class Agent:
         m = await msg.channel.send(text[:1990], allowed_mentions=discord.AllowedMentions.none())
         await m.add_reaction(GOOD)
         await m.add_reaction(BAD)
-        self.pending[m.id] = {"kind": kind, "args": a, "by": msg.author.name}
+        self.pending[m.id] = {"kind": kind, "args": a, "by": msg.author.name,
+                              "sources": [(x.channel.id, x.id) for x in getattr(self, "sources", [])] if kind == "add_game" else []}
         return "Proposal posted; waiting for approval. Tell the user to check it and react."
 
     async def _gh(self, method: str, path: str, **kw):
@@ -345,6 +346,12 @@ class Agent:
         try:
             done = await self.apply(change, user.name)
             await channel.send(f"Published: {done}. The site rebuilds in about a minute; my stats catch up within 10 minutes.")
+            for ch_id, msg_id in change.get("sources", []):  # mark the screenshots as done
+                try:
+                    ch = self.client.get_channel(ch_id) or await self.client.fetch_channel(ch_id)
+                    await (await ch.fetch_message(msg_id)).add_reaction(GOOD)
+                except discord.HTTPException:
+                    pass
         except Exception as e:
             log.exception("apply failed")
             await channel.send(f"Couldn't publish ({type(e).__name__}). Nothing changed.")
@@ -353,31 +360,45 @@ class Agent:
     WANTS_IMAGES = re.compile(r"\b(add|box ?scores?|screenshots?|games?|above|these|those|posted|read)\b", re.I)
 
     async def collect_images(self, msg: discord.Message, question: str, limit: int = 20) -> list[str]:
-        """Images on the message itself, on the message it replies to, or (when asked) recently posted in the channel."""
+        """Images on the message itself, on the message it replies to, or (when asked) recently posted in the channel.
+        Messages that already carry a check-mark reaction are treated as done and skipped."""
+        self.sources = []
+
         def imgs(m: discord.Message) -> list[str]:
             return [a.url for a in m.attachments if (a.content_type or "").startswith("image/")]
+
+        def checked(m: discord.Message) -> bool:
+            return any(str(r.emoji) in (GOOD, "✔️", "☑️") for r in m.reactions)
+
         found = imgs(msg)
+        if found:
+            self.sources.append(msg)
         ref = msg.reference.resolved if msg.reference else None
-        if isinstance(ref, discord.Message):
+        if isinstance(ref, discord.Message) and imgs(ref):
             found = imgs(ref) + found
+            self.sources.insert(0, ref)
         if found or not self.WANTS_IMAGES.search(question):
             return found[:limit]
-        # Nothing attached: gather every screenshot posted in the channel since the bot last published
-        # (or in the last day), even when they're spread across separate messages with chatter between.
-        recent: list[str] = []
+        # Nothing attached: gather every unchecked screenshot posted in the channel in the last two days,
+        # even when they're spread across separate messages with chatter between.
+        recent: list[tuple[discord.Message, list[str]]] = []
         try:
-            async for m in msg.channel.history(limit=150, before=msg):
-                if (msg.created_at - m.created_at).total_seconds() > 86400:
+            async for m in msg.channel.history(limit=200, before=msg):
+                if (msg.created_at - m.created_at).total_seconds() > 2 * 86400:
                     break
-                if m.author == self.client.user:
-                    if m.content.startswith("Published:"):
-                        break
+                if m.author == self.client.user or checked(m) or not imgs(m):
                     continue
-                recent = imgs(m) + recent
+                recent.insert(0, (m, imgs(m)))
         except discord.HTTPException:
             return []
-        self.more_images = max(0, len(recent) - limit)
-        return recent[:limit]
+        out: list[str] = []
+        for m, urls in recent:
+            if len(out) + len(urls) > limit:
+                break
+            out += urls
+            self.sources.append(m)
+        self.more_images = sum(len(u) for _, u in recent) - len(out)
+        return out
 
     # ---------------- conversation ----------------
     async def answer(self, msg: discord.Message, history: list[dict], question: str) -> str:
@@ -386,7 +407,7 @@ class Agent:
         imgs = await self.collect_images(msg, question)
         more = getattr(self, "more_images", 0)
         self.more_images = 0
-        note = (f" [{len(imgs)} screenshot(s) attached, oldest first" + (f"; {more} more were posted after these, tell the user to reply to those posts in a second request" if more else "") + "]") if imgs else ""
+        note = (f" [{len(imgs)} screenshot(s) attached, oldest first" + (f"; {more} more were posted after these, ask again after approving these and the rest will be picked up" if more else "") + "]") if imgs else ""
         content: list[dict] = [{"type": "text", "text": f"{msg.author.name}: {question}{note}"}]
         content += [{"type": "image", "source": {"type": "url", "url": u}} for u in imgs]
         messages = history + [{"role": "user", "content": content}]
