@@ -129,3 +129,20 @@ Extra environment variables:
 | `MAX_DAILY_CALLS` | Optional safety cap per day, default 200 |
 
 Say "media mode" or "roast" in the question for the roast voice.
+
+## Conversation and site updates (v2)
+
+Mentions and replies go to a Claude agent (`pactbot/agent.py`) with tools for player game logs, box scores,
+leaders, teams, contracts, transactions, reviews and media day. It loads `league_notes.md` from the stats site
+for background knowledge.
+
+It can also **propose** site changes: `add_game` (from attached box score screenshots), `grade_out` and
+`set_game_date`. The bot posts the parsed change and waits for an allowed user to react ✅ (❌ cancels).
+Approved changes are committed to the `pact-stats` repo, which rebuilds the site.
+
+| Variable | What it is |
+|---|---|
+| `ANTHROPIC_MODEL` | Default `claude-sonnet-5-5` |
+| `GITHUB_TOKEN` | Fine-grained token with Contents read/write on `jonwill08/pact-stats` only. Without it, the bot can't propose edits. |
+| `GITHUB_REPO` | Default `jonwill08/pact-stats` |
+| `LEAGUE_NOTES_URL` | Optional; default is `league_notes.md` next to `LEAGUE_DATA_URL` |

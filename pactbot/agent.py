@@ -1,0 +1,386 @@
+"""Conversational league agent: Claude with tools for stats lookups and (approved) site updates."""
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import os
+import re
+from datetime import date
+
+import discord
+import httpx
+
+from .data import League
+
+log = logging.getLogger("pactbot.agent")
+API_URL = "https://api.anthropic.com/v1/messages"
+GOOD, BAD = "✅", "❌"
+
+PCOLS = ["gp", "w", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft", "ts", "gs", "gsp", "pie", "piep", "mpm", "drp", "grd"]
+
+PROMPT = """You are PactBot, the voice of Pact Elite Basketball (an NBA 2K27 crew league) inside its Discord server. You talk with the league's commissioner cutcarter and the stats-site owner omgimsobricked. Have a real conversation: answer follow-ups, give opinions backed by numbers, argue a take, explain stats, write posts or media questions when asked.
+
+Rules:
+- Facts come only from the league data and your tools. Use tools to look things up (player game logs, box scores, teams, contracts, transactions, reviews) instead of guessing. Never invent a number, game, award or move. If the data doesn't have it, say so.
+- Gamertags, not real names. Blunt and honest, including about the person you're talking to. No favoritism toward omgimsobricked.
+- Discord style: usually under 1,500 characters, plain text with light **bold**, no tables or headers. Longer only when asked for a post or a full breakdown.
+- Hidden players ({hidden}): never share their stats in any form. If asked, make a short joke about the complaining (for example "Oh, Sam actually plays? I thought all he did was complain.") and end with the label in bold capitals.
+- Media mode (roasts, interview questions): go hard, but only about basketball, stats and league drama. No slurs, nothing about anyone's real life, looks, family or money.
+
+Updating the site:
+- You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts a summary and a commissioner or the site owner must react {good} to approve. Say that plainly; don't claim the site is updated.
+- When box score screenshots are attached and someone asks to add them, read every line carefully: team score, then for each player in screenshot order: gamertag, grade, PTS, REB, AST, STL, BLK, TO, FGM/FGA, 3PM/3PA, FTM/FTA. Note anyone shown greyed out. One add_game call per game. Skip exact duplicate screenshots. Identify the team by its players (crew names in the screenshot are unreliable). Ask for the date if nobody gave one.
+- Other edits (transactions, contracts, awards, site design) still go through omgimsobricked's Claude chat; say so if asked.
+
+Today is {today}. Current season: {season}. Qualified this season: {qual}+ games.
+
+LEAGUE NOTES
+{notes}
+
+CURRENT SEASON SNAPSHOT
+{snapshot}"""
+
+
+def _fmt_player(p: dict) -> str:
+    return f"{p['player']} ({p.get('team', '')}): " + " ".join(f"{c}={p.get(c)}" for c in PCOLS if p.get(c) is not None)
+
+
+class Agent:
+    def __init__(self, client: discord.Client, league: League):
+        self.client = client
+        self.league = league
+        self.key = os.environ.get("ANTHROPIC_API_KEY", "")
+        self.model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+        self.gh_token = os.environ.get("GITHUB_TOKEN", "")
+        self.gh_repo = os.environ.get("GITHUB_REPO", "jonwill08/pact-stats")
+        self.notes_url = os.environ.get("LEAGUE_NOTES_URL") or (
+            (os.environ.get("LEAGUE_DATA_URL") or "").rsplit("/", 1)[0] + "/league_notes.md"
+            if os.environ.get("LEAGUE_DATA_URL") else "")
+        self.notes = ""
+        self.pending: dict[int, dict] = {}  # approval message id -> proposed change
+
+    # ---------------- context ----------------
+    def hidden(self) -> dict:
+        return self.league.raw.get("hidden", {})
+
+    async def refresh_notes(self) -> None:
+        if not self.notes_url:
+            return
+        try:
+            async with httpx.AsyncClient(timeout=10) as h:
+                r = await h.get(self.notes_url)
+                if r.status_code == 200:
+                    self.notes = r.text
+        except Exception:
+            pass
+
+    def snapshot(self) -> str:
+        s = self.league.season()
+        hid = set(self.hidden())
+        out = ["Standings: " + "; ".join(f"{t['team']} {t['w']}-{t['l']}" for t in s.get("standings", []))]
+        out += [_fmt_player(p) for p in s.get("players", []) if p["player"] not in hid]
+        games = s.get("games", [])[-8:]
+        out.append("Latest games: " + "; ".join(
+            f"{g.get('label')} {g.get('date', '')}: {g['sides'][0]['team']} {g['sides'][0]['pts']}-{g['sides'][1]['pts']} {g['sides'][1]['team']}"
+            for g in games))
+        return "\n".join(out)
+
+    def system(self) -> str:
+        raw = self.league.raw
+        hid = ", ".join(f"{k} = {v}" for k, v in self.hidden().items()) or "none"
+        return PROMPT.format(hidden=hid, good=GOOD, today=date.today().isoformat(), season=self.league.current,
+                             qual=self.league.qualify(), notes=self.notes or "(notes unavailable)",
+                             snapshot=self.snapshot())
+
+    # ---------------- tools ----------------
+    TOOLS = [
+        {"name": "player", "description": "A player's stats: season averages (any season or all), ranks, awards, draft, and a game-by-game log for one season, plus who he guarded and how they did.",
+         "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "Gamertag, nickname or close spelling"},
+                                                           "season": {"type": "string", "description": "1, 2, 3 or 'all'. Default: current."}}, "required": ["name"]}},
+        {"name": "game", "description": "Full box score for a game. Use 'latest' or a label like 'Game 12', 'Final G2', 'Round 2 G1'.",
+         "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "season": {"type": "string"}}, "required": ["label"]}},
+        {"name": "games", "description": "List games (label, date, score) for a season, optionally for one team.",
+         "input_schema": {"type": "object", "properties": {"season": {"type": "string"}, "team": {"type": "string"}}}},
+        {"name": "leaders", "description": "Stat leaders among qualified players. Stats: pts reb ast stl blk to fg tp ft ts gs gsp pie piep mpm drp.",
+         "input_schema": {"type": "object", "properties": {"stat": {"type": "string"}, "season": {"type": "string"}, "n": {"type": "integer"},
+                                                           "playoffs": {"type": "boolean"}, "lowest": {"type": "boolean"}}, "required": ["stat"]}},
+        {"name": "team", "description": "A team's record, standings place, roster, contracts and recent results.",
+         "input_schema": {"type": "object", "properties": {"team": {"type": "string", "description": "e.g. 'Team Vee' or 'Vee'"}, "season": {"type": "string"}}, "required": ["team"]}},
+        {"name": "league_info", "description": "League documents: transactions, contract rules, Season 2 team reviews, Season 3 previews, media-day Q&A, awards, standings for any season.",
+         "input_schema": {"type": "object", "properties": {"topic": {"type": "string", "enum": ["transactions", "contract_rules", "season2_reviews", "season3_previews", "media_day", "awards", "standings", "contracts"]},
+                                                           "filter": {"type": "string", "description": "Optional team or player name to narrow results"},
+                                                           "season": {"type": "string"}}, "required": ["topic"]}},
+        {"name": "add_game", "description": "Propose adding a game to the site. Needs approval before it goes live.",
+         "input_schema": {"type": "object", "properties": {
+             "date": {"type": "string", "description": "e.g. 'Dec 8'"},
+             "sides": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "object", "properties": {
+                 "team": {"type": "string", "description": "Team <captain>, identified by its players"},
+                 "crew": {"type": "string", "description": "Crew name shown in the box score"},
+                 "pts": {"type": "integer"},
+                 "players": {"type": "array", "items": {"type": "object", "properties": {
+                     "p": {"type": "string"}, "g": {"type": "string"}, "pts": {"type": "integer"}, "reb": {"type": "integer"},
+                     "ast": {"type": "integer"}, "stl": {"type": "integer"}, "blk": {"type": "integer"}, "to": {"type": "integer"},
+                     "fg": {"type": "string"}, "tp": {"type": "string"}, "ft": {"type": "string"},
+                     "greyed": {"type": "boolean", "description": "Shown greyed out in the box score"}},
+                     "required": ["p", "g", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft"]}}},
+                 "required": ["team", "pts", "players"]}},
+             "notes": {"type": "string", "description": "Anything uncertain you want the approver to check"}},
+             "required": ["date", "sides"]}},
+        {"name": "grade_out", "description": "Propose zeroing a player who was greyed out in a game (stats to 0, grade F; team score unchanged). Needs approval.",
+         "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "player": {"type": "string"}}, "required": ["label", "player"]}},
+        {"name": "set_game_date", "description": "Propose changing a game's date. Needs approval.",
+         "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "date": {"type": "string"}}, "required": ["label", "date"]}},
+    ]
+
+    def _season(self, s: str | None) -> str:
+        s = (s or "").strip().lower().replace("season", "").strip()
+        return s if s in self.league.seasons() else self.league.current
+
+    def _hide(self, name: str) -> str | None:
+        return self.hidden().get(name)
+
+    def _team(self, q: str, season: str) -> str | None:
+        q = q.lower().replace("team", "").strip()
+        teams = [t["team"] for t in self.league.standings(season)]
+        return next((t for t in teams if t.lower().replace("team", "").strip() == q), None) or \
+            next((t for t in teams if q in t.lower()), None)
+
+    def _box(self, g: dict) -> str:
+        lines = [f"{g.get('label')} ({g.get('date', '')}): {g['sides'][0]['team']} {g['sides'][0]['pts']} - {g['sides'][1]['pts']} {g['sides'][1]['team']}"]
+        for sd in g["sides"]:
+            lines.append(f"{sd['team']} ({sd.get('name') or sd.get('crew', '')}) {sd['pts']}:")
+            for i, p in enumerate(sd["players"]):
+                pos = ["PG", "SG", "SF", "PF", "C"][i] if i < 5 else "-"
+                if self._hide(p["p"]):
+                    lines.append(f"  {pos} {p['p']}: {self._hide(p['p'])}")
+                    continue
+                note = " (graded out)" if p.get("note") == "Graded out" else ""
+                lines.append(f"  {pos} {p['p']} {p['g']}: {p['pts']}p {p['reb']}r {p['ast']}a {p['stl']}s {p['blk']}b {p['to']}to FG {p['fg']} 3P {p['tp']} FT {p['ft']}{note}")
+        return "\n".join(lines)
+
+    def run_tool(self, name: str, a: dict) -> str:
+        L = self.league
+        L.maybe_refresh()
+        if name == "player":
+            who = L.resolve(a.get("name", ""))
+            if not who:
+                return "No player found with that name."
+            if self._hide(who):
+                return f"{who} is hidden until the offseason. Label: {self._hide(who)}. Share no stats."
+            seasons = L.seasons() if (a.get("season") or "").lower() == "all" else [self._season(a.get("season"))]
+            out = [f"{who}. Awards: {', '.join(L.awards_for(who)) or 'none'}. Draft: {L.draft_for(who) or 'n/a'}. Current team: {L.current_team(who) or 'n/a'}."]
+            for s in seasons:
+                for po in (False, True):
+                    p = L.player_line(who, s, po)
+                    if not p:
+                        continue
+                    ranks = []
+                    for st in ("pts", "reb", "ast", "stl", "blk", "fg"):
+                        r = L.rank(who, st, s, po)
+                        if r:
+                            ranks.append(f"{st} #{r[0]}/{r[1]}")
+                    out.append(f"S{s} {'playoffs' if po else 'regular season'}: {_fmt_player(p)}. Ranks: {', '.join(ranks) or 'not qualified'}")
+                if len(seasons) == 1:
+                    log_lines = []
+                    for g in L.games(s):
+                        for sd in g["sides"]:
+                            for i, pl in enumerate(sd["players"]):
+                                if pl["p"] == who:
+                                    opp = g["sides"][1] if sd is g["sides"][0] else g["sides"][0]
+                                    res = "W" if sd["pts"] > opp["pts"] else "L"
+                                    log_lines.append(f"{g.get('label')} {g.get('date', '')} {res} {sd['pts']}-{opp['pts']} vs {opp['team']} as {['PG','SG','SF','PF','C'][min(i,4)]}: {pl['g']} {pl['pts']}p {pl['reb']}r {pl['ast']}a {pl['stl']}s {pl['blk']}b {pl['to']}to {pl['fg']} FG {pl['tp']} 3P")
+                    if log_lines:
+                        out.append("Game log:\n" + "\n".join(log_lines))
+            return "\n".join(out)
+        if name == "game":
+            s = self._season(a.get("season"))
+            gs = L.games(s)
+            lab = (a.get("label") or "").strip()
+            g = gs[-1] if lab.lower() in ("latest", "last", "") else L.find_game(lab, s)
+            if not g:
+                m = re.search(r"\d+", lab)
+                g = next((x for x in gs if m and x.get("label", "").lower() == f"game {m.group()}"), None)
+            return self._box(g) if g else "No game with that label. Use the games tool to list them."
+        if name == "games":
+            s = self._season(a.get("season"))
+            t = self._team(a["team"], s) if a.get("team") else None
+            rows = [g for g in L.games(s) if not t or t in (g["sides"][0]["team"], g["sides"][1]["team"])]
+            return "\n".join(f"{g.get('label')} {g.get('date', '')}: {g['sides'][0]['team']} {g['sides'][0]['pts']}-{g['sides'][1]['pts']} {g['sides'][1]['team']}" for g in rows) or "No games."
+        if name == "leaders":
+            s, st = self._season(a.get("season")), a.get("stat", "pts")
+            po = bool(a.get("playoffs"))
+            pool = [p for p in L.season(s).get("po_players" if po else "players", [])
+                    if p["gp"] >= L.qualify(s, po) and p.get(st) is not None and not self._hide(p["player"])]
+            low = st in ("to", "mpm") if a.get("lowest") is None else bool(a.get("lowest"))
+            pool.sort(key=lambda p: p[st], reverse=not low)
+            return "\n".join(f"{i+1}. {p['player']} ({p['team']}) {st}={p[st]} in {p['gp']} games" for i, p in enumerate(pool[: int(a.get('n') or 10)])) or "No qualified players."
+        if name == "team":
+            s = self._season(a.get("season"))
+            t = self._team(a.get("team", ""), s)
+            if not t:
+                return "No such team this season."
+            st = L.standings(s)
+            row = next(x for x in st if x["team"] == t)
+            place = st.index(row) + 1
+            out = [f"{t}: {row['w']}-{row['l']}, {place} of {len(st)}, PF {row['pf']} PA {row['pa']}"]
+            ros = L.season(s).get("rosters", {}).get(t)
+            if ros:
+                out.append("Roster: " + ", ".join(self._hide(n) and f"{n} ({self._hide(n)})" or n for n in ros))
+            c = next((x for x in L.raw.get("contracts", []) if x.get("team") == t), None)
+            if c and s == L.current:
+                out.append(f"Contracts ({c.get('used')}/{c.get('cap')} tokens): " + "; ".join(f"{r[1] or r[0]}: {r[2]}" for r in c.get("rows", [])))
+            ps = [p for p in L.season(s).get("players", []) if p["team"] == t and not self._hide(p["player"])]
+            out += [_fmt_player(p) for p in ps]
+            return "\n".join(out)
+        if name == "league_info":
+            topic, f = a["topic"], (a.get("filter") or "").lower()
+            if topic in ("awards", "standings"):
+                s = self._season(a.get("season"))
+                data = L.season(s).get(topic, [])
+            else:
+                data = L.raw.get(topic, [])
+            txt = json.dumps(data, ensure_ascii=False)
+            if f and isinstance(data, list):
+                data = [x for x in data if f in json.dumps(x, ensure_ascii=False).lower()]
+                txt = json.dumps(data, ensure_ascii=False)
+            return txt[:12000] or "Nothing found."
+        return "Unknown tool."
+
+    # ---------------- proposals and approvals ----------------
+    def describe(self, kind: str, a: dict) -> str:
+        if kind == "add_game":
+            lines = [f"**Add game ({a.get('date')})**: {a['sides'][0]['team']} {a['sides'][0]['pts']} - {a['sides'][1]['pts']} {a['sides'][1]['team']}"]
+            for sd in a["sides"]:
+                tot = sum(int(p["pts"]) for p in sd["players"])
+                warn = "" if tot == sd["pts"] else f"  ⚠️ players add to {tot}"
+                lines.append(f"__{sd['team']}__ ({sd.get('crew', '')}) {sd['pts']}{warn}")
+                for i, p in enumerate(sd["players"]):
+                    g = " **greyed: will be zeroed**" if p.get("greyed") else ""
+                    lines.append(f"{['PG','SG','SF','PF','C'][min(i,4)]} {p['p']} {p['g']} {p['pts']}/{p['reb']}/{p['ast']} {p['stl']}s {p['blk']}b {p['to']}to {p['fg']} {p['tp']} {p['ft']}{g}")
+            if a.get("notes"):
+                lines.append(f"Check: {a['notes']}")
+            return "\n".join(lines)
+        if kind == "grade_out":
+            return f"**Grade out** {a['player']} in {a['label']} (stats to 0, F; team score unchanged)"
+        return f"**Change date** of {a['label']} to {a['date']}"
+
+    async def propose(self, msg: discord.Message, kind: str, a: dict) -> str:
+        if not self.gh_token:
+            return "Site updates aren't set up (no GITHUB_TOKEN). Tell them to send it to omgimsobricked."
+        text = self.describe(kind, a) + f"\n\nReact {GOOD} to publish or {BAD} to cancel (cutcarter or omgimsobricked)."
+        m = await msg.channel.send(text[:1990], allowed_mentions=discord.AllowedMentions.none())
+        await m.add_reaction(GOOD)
+        await m.add_reaction(BAD)
+        self.pending[m.id] = {"kind": kind, "args": a, "by": msg.author.name}
+        return "Proposal posted; waiting for approval. Tell the user to check it and react."
+
+    async def _gh(self, method: str, path: str, **kw):
+        async with httpx.AsyncClient(timeout=30) as h:
+            r = await h.request(method, f"https://api.github.com/repos/{self.gh_repo}/contents/{path}",
+                                headers={"Authorization": f"Bearer {self.gh_token}", "Accept": "application/vnd.github+json"}, **kw)
+            r.raise_for_status()
+            return r.json()
+
+    async def apply(self, change: dict, approver: str) -> str:
+        path = f"games_s{self.league.current}.json" if self.league.current != "1" else "games.json"
+        cur = await self._gh("GET", path)
+        games = json.loads(base64.b64decode(cur["content"]))
+        kind, a = change["kind"], change["args"]
+        labels = {}
+        n = 0
+        for g in games:  # regular-season labels as the site numbers them
+            n += 1
+            labels[f"game {n}"] = g
+        if kind == "add_game":
+            sides = []
+            for sd in a["sides"]:
+                ps = []
+                for p in sd["players"]:
+                    row = {k: p[k] for k in ("p", "g", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft")}
+                    if p.get("greyed"):
+                        row.update(g="F", note="Graded out", pts=0, reb=0, ast=0, stl=0, blk=0, to=0, fg="0/0", tp="0/0", ft="0/0")
+                    ps.append(row)
+                sides.append({"team": sd["team"], "name": sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps})
+            new_id = max(g["id"] for g in games) + 1 if games else 1
+            games.append({"id": new_id, "full": True, "date": a.get("date", ""), "sides": sides})
+            msg = f"Add game {new_id}: {sides[0]['team']} {sides[0]['pts']}-{sides[1]['pts']} {sides[1]['team']}"
+        else:
+            g = labels.get(a["label"].strip().lower())
+            if not g:
+                return f"Couldn't find {a['label']}."
+            if kind == "grade_out":
+                hit = False
+                for sd in g["sides"]:
+                    for p in sd["players"]:
+                        if p["p"].lower() == a["player"].lower():
+                            p.update(g="F", note="Graded out", pts=0, reb=0, ast=0, stl=0, blk=0, to=0, fg="0/0", tp="0/0", ft="0/0")
+                            hit = True
+                if not hit:
+                    return f"{a['player']} isn't in {a['label']}."
+                msg = f"Grade out {a['player']} in {a['label']}"
+            else:
+                g["date"] = a["date"]
+                msg = f"Set {a['label']} date to {a['date']}"
+        body = json.dumps(games, indent=1, ensure_ascii=False) + "\n"
+        await self._gh("PUT", path, json={"message": f"{msg} (PactBot, approved by {approver})",
+                                          "content": base64.b64encode(body.encode()).decode(), "sha": cur["sha"]})
+        return msg
+
+    async def on_reaction(self, payload: discord.RawReactionActionEvent, allowed) -> None:
+        if payload.message_id not in self.pending or payload.user_id == self.client.user.id:
+            return
+        emoji = str(payload.emoji)
+        if emoji not in (GOOD, BAD):
+            return
+        user = self.client.get_user(payload.user_id) or await self.client.fetch_user(payload.user_id)
+        if not allowed(user):
+            return
+        channel = self.client.get_channel(payload.channel_id) or await self.client.fetch_channel(payload.channel_id)
+        change = self.pending.pop(payload.message_id)
+        if emoji == BAD:
+            await channel.send(f"Cancelled by {user.name}.")
+            return
+        try:
+            done = await self.apply(change, user.name)
+            await channel.send(f"Published: {done}. The site rebuilds in about a minute; my stats catch up within 10 minutes.")
+        except Exception as e:
+            log.exception("apply failed")
+            await channel.send(f"Couldn't publish ({type(e).__name__}). Nothing changed.")
+
+    # ---------------- conversation ----------------
+    async def answer(self, msg: discord.Message, history: list[dict], question: str) -> str:
+        if not self.notes:
+            await self.refresh_notes()
+        content: list[dict] = [{"type": "text", "text": f"{msg.author.name}: {question}"}]
+        for att in msg.attachments:
+            if (att.content_type or "").startswith("image/"):
+                content.append({"type": "image", "source": {"type": "url", "url": att.url}})
+        messages = history + [{"role": "user", "content": content}]
+        tools = self.TOOLS if self.gh_token else [t for t in self.TOOLS if t["name"] not in ("add_game", "grade_out", "set_game_date")]
+        final = ""
+        async with httpx.AsyncClient(timeout=120) as http:
+            for _ in range(8):
+                r = await http.post(API_URL, headers={"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
+                                    json={"model": self.model, "max_tokens": 4000, "system": self.system(), "tools": tools, "messages": messages})
+                r.raise_for_status()
+                body = r.json()
+                blocks = body.get("content", [])
+                messages.append({"role": "assistant", "content": blocks})
+                final = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
+                uses = [b for b in blocks if b.get("type") == "tool_use"]
+                if body.get("stop_reason") != "tool_use" or not uses:
+                    break
+                results = []
+                for u in uses:
+                    try:
+                        if u["name"] in ("add_game", "grade_out", "set_game_date"):
+                            out = await self.propose(msg, u["name"], u["input"])
+                        else:
+                            out = self.run_tool(u["name"], u["input"])
+                    except Exception as e:
+                        log.exception("tool %s failed", u["name"])
+                        out = f"Tool error: {type(e).__name__}"
+                    results.append({"type": "tool_result", "tool_use_id": u["id"], "content": out[:15000]})
+                messages.append({"role": "user", "content": results})
+        return final or "Done."

@@ -55,6 +55,11 @@ async def run() -> None:
             await asker.handle(message)
 
     @client.event
+    async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
+        if asker.enabled:
+            await asker.agent.on_reaction(payload, asker.ok)
+
+    @client.event
     async def on_ready():
         synced = await tree.sync(guild=guild)
         log.info("Logged in as %s; synced %d slash commands", client.user, len(synced))

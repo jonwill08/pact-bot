@@ -91,7 +91,6 @@ class Asker:
         self.client = client
         self.league = league
         self.key = os.environ.get("ANTHROPIC_API_KEY", "")
-        self.model = os.environ.get("ANTHROPIC_MODEL", "claude-haiku-5-5")
         self.allowed = {int(x) for x in re.split(r"[,\s]+", os.environ.get("ALLOWED_USER_IDS", "")) if x.strip().isdigit()}
         # Discord usernames are unique, so they also work (lowercase, no @).
         self.allowed_names = {x.strip().lower().lstrip("@") for x in os.environ.get("ALLOWED_USERNAMES", "").split(",") if x.strip()}
@@ -99,6 +98,9 @@ class Asker:
         self.day = date.today()
         self.count = 0
         self.last: dict[int, float] = {}
+        from .agent import Agent
+        self.agent = Agent(client, league)
+        self.model = self.agent.model
 
     @property
     def enabled(self) -> bool:
@@ -178,18 +180,11 @@ class Asker:
             await msg.channel.typing()
         except discord.HTTPException:
             pass  # typing indicator is cosmetic
-        if True:
-            try:
-                async with httpx.AsyncClient(timeout=60) as http:
-                    r = await http.post(API_URL, headers={
-                        "x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                        json={"model": self.model, "max_tokens": 800, "system": self._system(), "messages": messages})
-                r.raise_for_status()
-                body = r.json()
-                text = "".join(b.get("text", "") for b in body.get("content", []) if b.get("type") == "text").strip()
-            except Exception as e:  # keep the bot alive on any API problem
-                log.exception("Claude API call failed")
-                text = f"Couldn't reach Claude right now ({type(e).__name__}). Try again in a minute."
+        try:
+            text = await self.agent.answer(msg, messages[:-1], question)
+        except Exception as e:  # keep the bot alive on any API problem
+            log.exception("Claude API call failed")
+            text = f"Couldn't reach Claude right now ({type(e).__name__}). Try again in a minute."
         try:
             for i in range(0, len(text) or 1, 1900):
                 chunk = text[i:i + 1900] or "(no answer)"
