@@ -352,7 +352,7 @@ class Agent:
     # ---------------- screenshots ----------------
     WANTS_IMAGES = re.compile(r"\b(add|box ?scores?|screenshots?|games?|above|these|those|posted|read)\b", re.I)
 
-    async def collect_images(self, msg: discord.Message, question: str, limit: int = 12) -> list[str]:
+    async def collect_images(self, msg: discord.Message, question: str, limit: int = 20) -> list[str]:
         """Images on the message itself, on the message it replies to, or (when asked) recently posted in the channel."""
         def imgs(m: discord.Message) -> list[str]:
             return [a.url for a in m.attachments if (a.content_type or "").startswith("image/")]
@@ -386,7 +386,7 @@ class Agent:
         imgs = await self.collect_images(msg, question)
         more = getattr(self, "more_images", 0)
         self.more_images = 0
-        note = (f" [{len(imgs)} screenshot(s) attached, oldest first" + (f"; {more} more were posted after these, handle them in a second request" if more else "") + "]") if imgs else ""
+        note = (f" [{len(imgs)} screenshot(s) attached, oldest first" + (f"; {more} more were posted after these, tell the user to reply to those posts in a second request" if more else "") + "]") if imgs else ""
         content: list[dict] = [{"type": "text", "text": f"{msg.author.name}: {question}{note}"}]
         content += [{"type": "image", "source": {"type": "url", "url": u}} for u in imgs]
         messages = history + [{"role": "user", "content": content}]
