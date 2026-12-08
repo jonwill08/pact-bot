@@ -30,6 +30,7 @@ Rules:
 
 Updating the site:
 - You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts a summary and a commissioner or the site owner must react {good} to approve. Say that plainly; don't claim the site is updated.
+- Screenshots can come attached to the message, on the message they replied to, or from the most recent batch posted in the channel (the bot fetches those automatically when asked to add or read games). If the images you got don't look like what they meant, say so.
 - When box score screenshots are attached and someone asks to add them, read every line carefully: team score, then for each player in screenshot order: gamertag, grade, PTS, REB, AST, STL, BLK, TO, FGM/FGA, 3PM/3PA, FTM/FTA. Note anyone shown greyed out. One add_game call per game. Skip exact duplicate screenshots. Identify the team by its players (crew names in the screenshot are unreliable). Ask for the date if nobody gave one.
 - Other edits (transactions, contracts, awards, site design) still go through omgimsobricked's Claude chat; say so if asked.
 
@@ -348,14 +349,43 @@ class Agent:
             log.exception("apply failed")
             await channel.send(f"Couldn't publish ({type(e).__name__}). Nothing changed.")
 
+    # ---------------- screenshots ----------------
+    WANTS_IMAGES = re.compile(r"\b(add|box ?scores?|screenshots?|games?|above|these|those|posted|read)\b", re.I)
+
+    async def collect_images(self, msg: discord.Message, question: str, limit: int = 12) -> list[str]:
+        """Images on the message itself, on the message it replies to, or (when asked) recently posted in the channel."""
+        def imgs(m: discord.Message) -> list[str]:
+            return [a.url for a in m.attachments if (a.content_type or "").startswith("image/")]
+        found = imgs(msg)
+        ref = msg.reference.resolved if msg.reference else None
+        if isinstance(ref, discord.Message):
+            found = imgs(ref) + found
+        if found or not self.WANTS_IMAGES.search(question):
+            return found[:limit]
+        # Nothing attached: look back through the channel for screenshots posted in the last day.
+        recent: list[str] = []
+        try:
+            async for m in msg.channel.history(limit=40, before=msg):
+                if (msg.created_at - m.created_at).total_seconds() > 86400:
+                    break
+                if m.author == self.client.user:
+                    continue
+                if imgs(m):
+                    recent = imgs(m) + recent
+                elif recent:
+                    break  # stop at the first message without images once we've found a batch
+        except discord.HTTPException:
+            return []
+        return recent[-limit:]
+
     # ---------------- conversation ----------------
     async def answer(self, msg: discord.Message, history: list[dict], question: str) -> str:
         if not self.notes:
             await self.refresh_notes()
-        content: list[dict] = [{"type": "text", "text": f"{msg.author.name}: {question}"}]
-        for att in msg.attachments:
-            if (att.content_type or "").startswith("image/"):
-                content.append({"type": "image", "source": {"type": "url", "url": att.url}})
+        imgs = await self.collect_images(msg, question)
+        note = f" [{len(imgs)} screenshot(s) attached, oldest first]" if imgs else ""
+        content: list[dict] = [{"type": "text", "text": f"{msg.author.name}: {question}{note}"}]
+        content += [{"type": "image", "source": {"type": "url", "url": u}} for u in imgs]
         messages = history + [{"role": "user", "content": content}]
         tools = self.TOOLS if self.gh_token else [t for t in self.TOOLS if t["name"] not in ("add_game", "grade_out", "set_game_date")]
         final = ""
