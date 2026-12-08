@@ -386,7 +386,9 @@ class Agent:
                     if p.get("greyed"):
                         row.update(g="F", note="Graded out", pts=0, reb=0, ast=0, stl=0, blk=0, to=0, fg="0/0", tp="0/0", ft="0/0")
                     ps.append(row)
-                sides.append({"team": sd["team"], "name": sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps})
+                # Crew = the team's usual crew name (the one on the standings), not whatever the 2K screen showed.
+                crew = next((x.get("name") for g in reversed(games) for x in g["sides"] if x["team"] == sd["team"] and x.get("name")), "")
+                sides.append({"team": sd["team"], "name": crew or sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps})
             new_id = max(g["id"] for g in games) + 1 if games else 1
             games.append({"id": new_id, "full": True, "date": a.get("date", ""), "sides": sides})
             msg = f"Add game {new_id}: {sides[0]['team']} {sides[0]['pts']}-{sides[1]['pts']} {sides[1]['team']}"
