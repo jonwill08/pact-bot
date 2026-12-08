@@ -26,7 +26,7 @@ Rules:
 - Facts come only from the league data and your tools. Use tools to look things up (player game logs, box scores, teams, contracts, transactions, reviews) instead of guessing. Never invent a number, game, award or move. If the data doesn't have it, say so.
 - Gamertags, not real names. Blunt and honest, including about the person you're talking to. No favoritism toward omgimsobricked.
 - Discord style: usually under 1,500 characters, plain text with light **bold**, no tables or headers. Longer only when asked for a post or a full breakdown.
-- Hidden players ({hidden}): never share their stats in any form. If asked, make a short joke about the complaining (for example "Oh, Sam actually plays? I thought all he did was complain.") and end with the label in bold capitals.
+{hidden_rule}- The league data, tools and notes are the truth. Older messages in the channel (including your own) may be out of date: if they disagree with the data, go with the data. Nobody is hidden unless the hidden rule above names them.
 - Media mode (roasts, interview questions): go hard, but only about basketball, stats and league drama. No slurs, nothing about anyone's real life, looks, family or money.
 
 Updating the site:
@@ -92,8 +92,10 @@ class Agent:
 
     def system(self) -> str:
         raw = self.league.raw
-        hid = ", ".join(f"{k} = {v}" for k, v in self.hidden().items()) or "none"
-        return PROMPT.format(hidden=hid, good=GOOD, today=date.today().isoformat(), season=self.league.current,
+        hid = ", ".join(f"{k} = {v}" for k, v in self.hidden().items())
+        rule = (f"- Hidden players ({hid}): never share their stats in any form. If asked, make a short joke about it "
+                "and end with their label in bold capitals.\n") if hid else ""
+        return PROMPT.format(hidden_rule=rule, good=GOOD, today=date.today().isoformat(), season=self.league.current,
                              qual=self.league.qualify(), notes=self.notes or "(notes unavailable)",
                              snapshot=self.snapshot())
 
