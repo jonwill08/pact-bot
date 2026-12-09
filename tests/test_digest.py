@@ -45,4 +45,6 @@ def test_digest_covers_only_this_week():
     assert "Pact Weekly · Dec 7–13" in out
     assert "2 games this week" in out and "B 2–0" in out
     assert "**B** 2–1" in out and "▲1" in out
+    # Both teams have already played past a 2-team schedule, so nobody has games left.
+    assert "Within reach" not in out
     assert build_digest(raw, dt.date(2027, 1, 20)) == ""

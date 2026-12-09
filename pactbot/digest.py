@@ -1,7 +1,8 @@
 """The Sunday digest: one Discord post summing up the league's week, built only from league.json.
 
 Pure Python (no Discord), so it can be tested and previewed. build_digest(raw, today) returns the post text,
-or "" when no games were played that week.
+or "" when no games were played that week. The "Within reach" section (records a player can still catch)
+comes from pactbot.reach.
 """
 from __future__ import annotations
 
@@ -155,6 +156,12 @@ def build_digest(raw: dict, today: dt.date, site: str = "") -> str:
             marks.append(f"{best[1]}'s {best[0]} {label} — {tag}")
     if marks:
         lines.append("\n**Records**\n" + "\n".join(marks))
+
+    # Marks nobody has taken yet. Empty when nothing is actually close (see pactbot.reach).
+    from .reach import digest_lines
+    reach = digest_lines(raw, today)
+    if reach:
+        lines.append("\n**Within reach**\n" + "\n".join(reach))
 
     if site:
         lines.append(f"\nFull standings, box scores and player cards: {site}")
