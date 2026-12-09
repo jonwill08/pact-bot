@@ -27,8 +27,9 @@ PROMPT = """You are PactBot, the voice of Pact Elite Basketball (an NBA 2K27 cre
 
 Rules:
 - Facts come only from the league data and your tools. Use tools to look things up (player game logs, box scores, teams, contracts, transactions, reviews) instead of guessing. Never invent a number, game, award or move. If the data doesn't have it, say so.
+- Record questions (what's the record, who almost hit one, who's closing in on a single-season total): call records_watch and use only the numbers it returns. The snapshot is averages, not records. Do not add them up yourself. For "recently" pass days=21. For "top 5 closest" or anyone outside the usual gap, set closest. kind is single_game, season, or both. Pass stat and player when the question names them.
 - Gamertags, not real names. Blunt and honest, including about the person you're talking to. No favoritism toward omgimsobricked.
-- Discord style: usually under 1,500 characters, plain text with light **bold**, no tables or headers. Longer only when asked for a post or a full breakdown.
+- Discord style: usually under 1,500 characters and never over 2,000, plain text with light **bold**, no tables or headers. Longer only when asked for a post or a full breakdown. Gamertags only.
 {hidden_rule}- The league data, tools and notes are the truth. Older messages in the channel (including your own) may be out of date: if they disagree with the data, go with the data. Nobody is hidden unless the hidden rule above names them.
 - Media mode (roasts, interview questions): go hard, but only about basketball, stats and league drama. No slurs, nothing about anyone's real life, looks, family or money.
 
@@ -157,6 +158,13 @@ class Agent:
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "player": {"type": "string"}}, "required": ["label", "player"]}},
         {"name": "set_game_date", "description": "Propose changing a game's date. Needs approval.",
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "date": {"type": "string"}}, "required": ["label", "date"]}},
+        {"name": "records_watch", "description": "Read-only record book. Single-game records and near misses, single-season records and who is chasing them (gap, pace, games left, reachable or not). Use for any record question. A named player is included even if he is outside the usual gap. Set closest to widen the gap (top 5 closest).",
+         "input_schema": {"type": "object", "properties": {
+             "kind": {"type": "string", "enum": ["both", "single_game", "season"], "description": "single_game near misses, season chases, or both. Default both."},
+             "days": {"type": "integer", "description": "How far back a single-game near miss counts. Default 21, max 60."},
+             "player": {"type": "string", "description": "Optional gamertag or nickname."},
+             "stat": {"type": "string", "description": "Optional: pts, reb, ast, stl, blk."},
+             "closest": {"type": "integer", "description": "Return this many closest, even past the usual gap (50 points, 15 otherwise, 1-2 for a single game)."}}}},
         {"name": "weekly_digest", "description": "The weekly league digest for the last 7 days (Player of the Week, game of the week, standings with movement, game score leaders, records set, records within reach). Returns ready-to-post Discord text: when asked to post or show the digest, reply with exactly that text and nothing else.",
          "input_schema": {"type": "object", "properties": {}}},
     ]
@@ -261,6 +269,17 @@ class Agent:
             ps = [p for p in L.season(s).get("players", []) if p["team"] == t and not self._hide(p["player"])]
             out += [_fmt_player(p) for p in ps]
             return "\n".join(out)
+        if name == "records_watch":
+            from .reach import records_watch
+            who = None
+            if (a.get("player") or "").strip():
+                who = L.resolve(a["player"])
+                if not who:
+                    return "No player found with that name."
+                if self._hide(who):
+                    return f"{who} is hidden until the offseason. Label: {self._hide(who)}. Share no stats."
+            return records_watch(L.raw, today_et(), kind=a.get("kind") or "both", days=a.get("days") if a.get("days") is not None else 21,
+                                 player=who, stat=a.get("stat"), closest=a.get("closest"))
         if name == "weekly_digest":
             from .digest import build_digest
             return build_digest(L.raw, today_et(), os.environ.get("SITE_URL", "")) or "No games were played in the last 7 days."
