@@ -8,13 +8,14 @@ here are the same marks the site lists for these five stats. Single-season total
 are the sum of one player's regular-season games, which the site does not show
 as its own table.
 
-Thresholds (kept tight so the Sunday post doesn't fill up with "on pace" lines):
+Thresholds:
 
 - Single-season record: the highest season total in that stat, any season.
-  A player is within reach when the gap to *tie* it fits in the games their
-  team has left, at their current per-game average, and in no more than the
-  next ``PACE_GAMES`` (2) of that average. Pace needs at least ``MIN_GP`` (2)
-  games. Teams play every other team twice (``PER_OPP`` in digest.py).
+  Within reach when the gap to *tie* it is at most ``SEASON_GAP`` (50 points,
+  15 for rebounds, assists, steals, and blocks) and that gap still fits in the
+  games the player's team has left, at his current per-game average. Pace needs
+  at least ``MIN_GP`` (2) games. A gap that lands exactly on the average still
+  counts. Teams play every other team twice (``PER_OPP`` in digest.py).
   Someone already tied for the record, with games left, is listed too: one
   more of that stat owns it. A player who already owns it alone is not listed.
 - Single-game record: the highest mark in one regular-season game, any season.
@@ -22,15 +23,18 @@ Thresholds (kept tight so the Sunday post doesn't fill up with "on pace" lines):
   (``SINGLE_GAME_GAP``). That game has to be within the last ``SINGLE_GAME_DAYS``
   (21) days, so a November near-miss doesn't get reposted all season. Undated
   games are kept.
+- Order: every callout is ranked by gap divided by its threshold, smallest
+  first, so the most imminent line shows first. A tie for the record ranks as
+  a gap of 0.
 - Roster: when the current season has rosters, only those players are watched
   (a waived player isn't about to play). Hidden players are never named.
 - Caps: the digest takes at most ``DIGEST_CAP`` (5) lines, one per player.
-  Up to ``SEASON_SLOTS`` (3) season lines come first, then single-game lines,
-  then more season lines if there's room. A just-published game adds at most
-  ``PUBLISH_CAP`` (2) lines, and only about players in that game: records
-  broken or tied, then a line from the game that is 1–2 off a single-game
-  record, then a season total the game *newly* moved into the 2-game window.
-  Someone who was already within reach is not repeated.
+  A just-published game adds at most ``PUBLISH_CAP`` (2) lines, and only about
+  players in that game: records broken or tied, then a line from the game that
+  is 1–2 off a single-game record, then a season total the game *newly* moved
+  inside the fixed gap and that is still makeable at his pace. Someone who was
+  already within reach is not repeated. Near-misses in one post use the same
+  gap/threshold rank.
 
 ``publish_note`` expects league.json from *before* the game was added. That's
 the file the bot still has when it commits the game; the site rebuilds after.
@@ -47,12 +51,12 @@ CATS = (
     ("blk", "block", "blocks"),
 )
 
-PACE_GAMES = 2
+# Fixed gaps for a single-season total. Points are on a different scale than the rest.
+SEASON_GAP = {"pts": 50, "reb": 15, "ast": 15, "stl": 15, "blk": 15}
 MIN_GP = 2
 SINGLE_GAME_GAP = 2
 SINGLE_GAME_DAYS = 21
 DIGEST_CAP = 5
-SEASON_SLOTS = 3
 PUBLISH_CAP = 2
 
 # Publish-line priority. Lower is mentioned first.
@@ -215,12 +219,24 @@ def _left(book: _Book, team: str) -> int:
     return max(0, book.schedule - book.team_gp.get(team, 0))
 
 
-def _in_reach(gap: int, gp: int, total: int, window: int) -> bool:
-    """Gap is coverable in ``window`` games at the current average. Integer math, so a
+def _in_reach(gap: int, gp: int, total: int, games_left: int) -> bool:
+    """Gap is coverable in the games left at the current average. Integer math, so a
     gap that lands exactly on the average still counts."""
-    if gap <= 0 or gp < MIN_GP or total <= 0 or window <= 0:
+    if gap <= 0 or gp < MIN_GP or total <= 0 or games_left <= 0:
         return False
-    return gap * gp <= total * window
+    return gap * gp <= total * games_left
+
+
+def _season_close(gap: int, gp: int, total: int, games_left: int, stat: str) -> bool:
+    """Inside the fixed gap, and still makeable at this pace before the schedule runs out."""
+    if gap <= 0 or gap > SEASON_GAP[stat]:
+        return False
+    return _in_reach(gap, gp, total, games_left)
+
+
+def _closeness(gap: int, limit: int) -> float:
+    """Smaller means more imminent. A tie (gap 0) ranks ahead of every chase."""
+    return gap / limit
 
 
 def _holder_text(holders: list[tuple[str, str]], current: str, hidden: set[str]) -> str:
@@ -307,24 +323,21 @@ def _collect(raw: dict, today: dt.date) -> tuple[list[_Item], list[_Item]]:
         if who:
             text += f" ({who})"
         text += ". One more owns it."
-        # Rank by how soon the closest tied player gets one more at his current pace.
-        closest = min(book.players[n].gp / book.players[n].totals[k] for n in active)
-        season.append(_Item((closest, 1, i, label.lower()), set(active), text))
+        # Already tied: gap 0, so this ranks ahead of every chase.
+        season.append(_Item((_closeness(0, SEASON_GAP[k]), 0, i, label.lower()), set(active), text))
 
     for name, pl in book.players.items():
         if not _watched(book, name):
             continue
         left = _left(book, _team_of(book, name))
-        window = min(left, PACE_GAMES)
         for i, (k, _, _) in enumerate(CATS):
             rec = book.season_rec[k]
             gap = rec.value - pl.totals[k]
-            if rec.value <= 0 or not _in_reach(gap, pl.gp, pl.totals[k], window):
+            if rec.value <= 0 or not _season_close(gap, pl.gp, pl.totals[k], left, k):
                 continue
-            need = gap * pl.gp / pl.totals[k]
             text = (f"{name} needs **{gap}** more {_unit(i, gap)} for the single-season record "
                     f"({_mark(rec, book.current, book.hidden)})")
-            season.append(_Item((need, gap, i, name.lower()), {name}, text))
+            season.append(_Item((_closeness(gap, SEASON_GAP[k]), gap, i, name.lower()), {name}, text))
 
         for i, (k, _, _) in enumerate(CATS):
             rec = book.game_rec[k]
@@ -338,37 +351,28 @@ def _collect(raw: dict, today: dt.date) -> tuple[list[_Item], list[_Item]]:
                 continue
             text = (f"{name} is **{gap}** {_unit(i, gap)} off the single-game record "
                     f"({_mark(rec, book.current, book.hidden)})")
-            single.append(_Item((gap / rec.value, gap, i, name.lower()), {name}, text))
+            single.append(_Item((_closeness(gap, SINGLE_GAME_GAP), gap, i, name.lower()), {name}, text))
     return season, single
 
 
-def _pick(season: list[_Item], single: list[_Item]) -> list[_Item]:
-    season = sorted(season, key=lambda item: item.rank)
-    single = sorted(single, key=lambda item: item.rank)
+def _pick(items: list[_Item]) -> list[_Item]:
+    """Most imminent first (smallest gap / threshold). One line per player."""
     used: set[str] = set()
     out: list[_Item] = []
-
-    def take(pool: list[_Item], limit: int) -> None:
-        got = 0
-        for item in pool:
-            if len(out) >= DIGEST_CAP or got >= limit:
-                return
-            if item.players & used:
-                continue
-            out.append(item)
-            used.update(item.players)
-            got += 1
-
-    take(season, SEASON_SLOTS)
-    take(single, DIGEST_CAP)
-    take(season, DIGEST_CAP)
+    for item in sorted(items, key=lambda it: it.rank):
+        if len(out) >= DIGEST_CAP:
+            break
+        if item.players & used:
+            continue
+        out.append(item)
+        used.update(item.players)
     return out
 
 
 def digest_lines(raw: dict, today: dt.date) -> list[str]:
     """Lines for the Sunday digest's "Within reach" section, or [] when nobody qualifies."""
     season, single = _collect(raw, today)
-    return [item.text for item in _pick(season, single)]
+    return [item.text for item in _pick(season + single)]
 
 
 def _game_break_line(name: str, index: int, value: int, rec: _Rec, current: str, hidden: set[str]) -> str:
@@ -420,7 +424,7 @@ def publish_note(raw: dict, game: dict) -> str:
                       and 0 < pre_game.value - val <= SINGLE_GAME_GAP):
                     # The record survived this game, and this player isn't already on it.
                     gap = pre_game.value - val
-                    events.append((_PRI_GAME_NEAR, gap, i, name.lower(),
+                    events.append((_PRI_GAME_NEAR, _closeness(gap, SINGLE_GAME_GAP), i, name.lower(),
                                    f"{name} is **{gap}** {_unit(i, gap)} off the single-game record "
                                    f"({_mark(pre_game, current, hidden)})"))
 
@@ -446,12 +450,11 @@ def publish_note(raw: dict, game: dict) -> str:
                     gap = post_rec.value - post_total
                     pre_gap = srec.value - pre_total
                     pre_team = _team_of(pre, name) if pre_pl else team
-                    pre_window = min(_left(pre, pre_team), PACE_GAMES)
-                    post_window = min(_left(post, team or _team_of(post, name)), PACE_GAMES)
-                    was_in = _in_reach(pre_gap, pre_gp, pre_total, pre_window)
-                    now_in = _in_reach(gap, post_pl.gp, post_total, post_window)
+                    post_team = team or _team_of(post, name)
+                    was_in = _season_close(pre_gap, pre_gp, pre_total, _left(pre, pre_team), k)
+                    now_in = _season_close(gap, post_pl.gp, post_total, _left(post, post_team), k)
                     if now_in and not was_in:
-                        events.append((_PRI_SEASON_NEAR, gap, i, name.lower(),
+                        events.append((_PRI_SEASON_NEAR, _closeness(gap, SEASON_GAP[k]), i, name.lower(),
                                        f"{name} needs **{gap}** more {_unit(i, gap)} for the single-season record "
                                        f"({_mark(post_rec, current, hidden)})"))
 

@@ -33,9 +33,10 @@ def league(seasons, current="3", hidden=None, rosters=None, teams=4):
 
 def test_season_chase_uses_pace_and_games_left():
     # Four teams: schedule is 6. Bea owns the points record at 30.
-    # Ace has 20 in 4 games (5 a night). The gap of 10 is exactly two games of that average,
-    # and his team has 2 left. Cam is one point past that line (19, gap 11). Dee's team has
-    # already played all 6, so he has no games left.
+    # Ace has 20 in 4 games (5 a night). The gap of 10 is inside the 50-point line and is
+    # exactly his average over the 2 games his team has left. Cam's gap of 11 also fits
+    # under 50, but 11 points does not fit in those 2 games at 4.75 a night. Dee's team
+    # has already played all 6.
     past = [G(1, "Nov 1", "Team 0", "Team 1", [P("Bea", 30)], [P("Zed")])]
     games = [
         G(2, "Dec 1", "Team 0", "Team 1", [P("Ace", 5)], [P("Cam", 5)]),
@@ -68,9 +69,9 @@ def test_sole_holder_is_not_listed_as_chasing_himself():
 
 
 def test_single_game_gap_is_two_and_stale_games_drop_off():
-    # Bea's season total is 40, so Ace's 18-point night is not a season chase. The single-game mark is 20.
-    past = [G(1, "Nov 1", "Team 0", "Team 1", [P("Bea", 20)], [P("Zed")]),
-            G(2, "Nov 2", "Team 0", "Team 1", [P("Bea", 20)], [P("Zed")])]
+    # Bea's season total is 100, so Ace's 18-point night is not within 50 of the season record.
+    # The single-game mark is still 20.
+    past = [G(i, "Nov 1", "Team 0", "Team 1", [P("Bea", 20)], [P("Zed")]) for i in range(1, 6)]
 
     def cur(high, when):
         return [G(3, when, "Team 0", "Team 1", [P("Ace", high)], [P("Zed")]),
@@ -97,8 +98,8 @@ def test_one_player_one_line_and_section_caps():
     lines = digest_lines(league({"1": past, "3": games}, teams=8), TODAY)
     assert lines == ["Ace needs **2** more steals for the single-season record (40, Bea in S1)"]
 
-    # Four season chases and two single-game near-misses, sharing games so the team still has
-    # games left. Three season slots, then the two single-game lines. S4 loses the cap.
+    # Four season chases (gaps 1–4, ratios 1/15 through 4/15) and two single-game near-misses
+    # (ratios 1/2 and 2/2). The cap keeps the four season lines and the closer single-game line.
     past = [G(1, "Nov 1", "Team 0", "Team 1", [P("Bea", stl=20)], [P("Zed")]),
             G(2, "Nov 2", "Team 0", "Team 1", [P("Bea", stl=20)], [P("Zed")])]
     games = []
@@ -118,10 +119,10 @@ def test_one_player_one_line_and_section_caps():
         "S1 needs **1** more steal for the single-season record (40, Bea in S1)",
         "S2 needs **2** more steals for the single-season record (40, Bea in S1)",
         "S3 needs **3** more steals for the single-season record (40, Bea in S1)",
+        "S4 needs **4** more steals for the single-season record (40, Bea in S1)",
         "G1 is **1** steal off the single-game record (20, Bea in S1)",
-        "G2 is **2** steals off the single-game record (20, Bea in S1)",
     ]
-    assert all("S4" not in line for line in lines)
+    assert all("G2" not in line for line in lines)
 
 
 def test_pace_needs_two_games_and_ignores_playoffs_graded_out_and_hidden():
@@ -132,9 +133,8 @@ def test_pace_needs_two_games_and_ignores_playoffs_graded_out_and_hidden():
     one_game = [G(3, "Dec 8", "Team 0", "Team 1", [P("Ace", 58)], [P("Zed")])]
     assert digest_lines(league({"1": past, "3": one_game}, teams=8), TODAY) == []
 
-    playoff = [G(1, "Nov 1", "Team 0", "Team 1", [P("Bea", 80)], [P("Zed")], playoff=True),
-               G(2, "Nov 2", "Team 0", "Team 1", [P("Bea", 20)], [P("Zed")]),
-               G(3, "Nov 3", "Team 0", "Team 1", [P("Bea", 20)], [P("Zed")])]
+    playoff = [G(1, "Nov 1", "Team 0", "Team 1", [P("Bea", 80)], [P("Zed")], playoff=True)] + [
+        G(i, "Nov 2", "Team 0", "Team 1", [P("Bea", 20)], [P("Zed")]) for i in range(2, 7)]
     current = [G(4, "Dec 8", "Team 0", "Team 1", [P("Ace", 18)], [P("Zed")]),
                G(5, "Dec 1", "Team 0", "Team 1", [P("Ace", 0)], [P("Zed")])]
     assert digest_lines(league({"1": playoff, "3": current}, teams=8), TODAY) == [
@@ -151,6 +151,31 @@ def test_pace_needs_two_games_and_ignores_playoffs_graded_out_and_hidden():
                                        G(3, "Dec 8", "Team 0", "Team 1", [P("Ace", 19)], [P("Zed")])]},
                     hidden={"Ace": "nope"}, teams=8)
     assert digest_lines(hidden, TODAY) == []
+
+
+def test_fixed_gaps_rank_by_closeness_and_still_need_the_pace():
+    # Points within 50, other counting stats within 15. A bigger gap is out even when the
+    # pace would get there. Equal ratios break on the smaller absolute gap.
+    past = [G(1, "Nov 1", "Team 0", "Team 1", [P("Bea", pts=200, reb=40, ast=30)], [P("Sid", stl=20)])]
+    games = [
+        G(2, "Dec 1", "Team 0", "Team 1", [P("Ace", 75), P("Cam", 74)], [P("Zed")]),
+        G(3, "Dec 8", "Team 0", "Team 1", [P("Ace", 75), P("Cam", 75)], [P("Zed")]),
+        G(4, "Dec 1", "Team 2", "Team 3", [P("Sal", stl=9)], [P("Zed")]),
+        G(5, "Dec 8", "Team 2", "Team 3", [P("Sal", stl=9)], [P("Zed")]),
+        G(6, "Dec 1", "Team 4", "Team 5", [P("Roy", reb=13), P("Rex", reb=12)], [P("Zed")]),
+        G(7, "Dec 8", "Team 4", "Team 5", [P("Roy", reb=12), P("Rex", reb=12)], [P("Zed")]),
+    ]
+    # Ned is 12 assists short (inside 15) but his team has 1 game left and he averages 9.
+    for i in range(13):
+        home = [P("Ned", ast=9)] if i < 2 else [P("Zed")]
+        games.append(G(20 + i, "Dec 8", "Team 6", "Team 7", home, [P("Zed")]))
+    lines = digest_lines(league({"1": past, "3": games}, teams=8), TODAY)
+    assert lines == [
+        "Sal needs **2** more steals for the single-season record (20, Sid in S1)",
+        "Roy needs **15** more rebounds for the single-season record (40, Bea in S1)",
+        "Ace needs **50** more points for the single-season record (200, Bea in S1)",
+    ]
+    assert all(name not in " ".join(lines) for name in ("Cam", "Rex", "Ned"))
 
 
 def test_roster_cuts_players_who_are_gone():
@@ -252,8 +277,7 @@ def test_published_message_fits_discord_and_keeps_the_recap():
 
 
 def test_digest_section_lands_after_records_and_stays_under_the_limit():
-    past = [G(1, "Nov 1", "Team A", "Team B", [P("Bea", 20)], [P("Zed", 10)]),
-            G(2, "Nov 2", "Team A", "Team B", [P("Bea", 20)], [P("Zed", 10)])]
+    past = [G(i, "Nov 1", "Team A", "Team B", [P("Bea", 20)], [P("Zed", 10)]) for i in range(1, 6)]
     week = [G(3, "Dec 8", "Team A", "Team B", [P("Ace", 18)], [P("Zed", 12)]),
             G(4, "Dec 1", "Team A", "Team B", [P("Ace", 0)], [P("Zed", 4)])]
     raw = {"current_season": "3", "hidden": {}, "qualify_games": {"by_season": {"3": 1}},
