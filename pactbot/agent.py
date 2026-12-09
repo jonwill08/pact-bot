@@ -48,6 +48,16 @@ def _fmt_player(p: dict) -> str:
     return f"{p['player']} ({p.get('team', '')}): " + " ".join(f"{c}={p.get(c)}" for c in PCOLS if p.get(c) is not None)
 
 
+def today_et():
+    """Today's date in the league's time zone (US Eastern)."""
+    import datetime as dt
+    try:
+        from zoneinfo import ZoneInfo
+        return dt.datetime.now(ZoneInfo("America/New_York")).date()
+    except Exception:
+        return (dt.datetime.utcnow() - dt.timedelta(hours=5)).date()
+
+
 class Agent:
     def __init__(self, client: discord.Client, league: League):
         self.client = client
@@ -63,6 +73,7 @@ class Agent:
         self.pending: dict[int, dict] = {}  # approval message id -> proposed change
         self._pending_loaded = False
         self.proposed = 0
+        self.last_recap = ""
 
     # ---------------- context ----------------
     def hidden(self) -> dict:
@@ -137,6 +148,8 @@ class Agent:
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "player": {"type": "string"}}, "required": ["label", "player"]}},
         {"name": "set_game_date", "description": "Propose changing a game's date. Needs approval.",
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "date": {"type": "string"}}, "required": ["label", "date"]}},
+        {"name": "weekly_digest", "description": "The weekly league digest for the last 7 days (Player of the Week, game of the week, standings with movement, game score leaders, records). Returns ready-to-post Discord text: when asked to post or show the digest, reply with exactly that text and nothing else.",
+         "input_schema": {"type": "object", "properties": {}}},
     ]
 
     def _season(self, s: str | None) -> str:
@@ -239,6 +252,9 @@ class Agent:
             ps = [p for p in L.season(s).get("players", []) if p["team"] == t and not self._hide(p["player"])]
             out += [_fmt_player(p) for p in ps]
             return "\n".join(out)
+        if name == "weekly_digest":
+            from .digest import build_digest
+            return build_digest(L.raw, today_et(), os.environ.get("SITE_URL", "")) or "No games were played in the last 7 days."
         if name == "league_info":
             topic, f = a["topic"], (a.get("filter") or "").lower()
             if topic in ("awards", "standings"):
@@ -307,19 +323,45 @@ class Agent:
     # (the site only rebuilds on pushes to main).
     STATE_BRANCH, STATE_PATH = "bot-state", "pending.json"
 
-    async def _state(self, method: str, **kw):
+    async def _state(self, method: str, path: str | None = None, **kw):
+        path = path or self.STATE_PATH
         async with httpx.AsyncClient(timeout=30) as h:
             base = f"https://api.github.com/repos/{self.gh_repo}"
             hd = {"Authorization": f"Bearer {self.gh_token}", "Accept": "application/vnd.github+json"}
             if method == "GET":
-                r = await h.get(f"{base}/contents/{self.STATE_PATH}", params={"ref": self.STATE_BRANCH}, headers=hd)
+                r = await h.get(f"{base}/contents/{path}", params={"ref": self.STATE_BRANCH}, headers=hd)
                 return r.json() if r.status_code == 200 else None
             br = await h.get(f"{base}/git/ref/heads/{self.STATE_BRANCH}", headers=hd)
             if br.status_code == 404:  # create the branch from main the first time
                 main = (await h.get(f"{base}/git/ref/heads/main", headers=hd)).json()
                 (await h.post(f"{base}/git/refs", headers=hd, json={"ref": f"refs/heads/{self.STATE_BRANCH}", "sha": main["object"]["sha"]})).raise_for_status()
-            r = await h.put(f"{base}/contents/{self.STATE_PATH}", headers=hd, json={**kw, "branch": self.STATE_BRANCH})
+            r = await h.put(f"{base}/contents/{path}", headers=hd, json={**kw, "branch": self.STATE_BRANCH})
             r.raise_for_status()
+
+    async def get_state(self, path: str) -> dict:
+        """A small JSON file on the bot-state branch ({} when missing or unreadable)."""
+        if not self.gh_token:
+            return {}
+        try:
+            cur = await self._state("GET", path)
+            return json.loads(base64.b64decode(cur["content"])) if cur else {}
+        except Exception:
+            log.exception("couldn't read %s", path)
+            return {}
+
+    async def put_state(self, path: str, data: dict, message: str) -> bool:
+        if not self.gh_token:
+            return False
+        try:
+            cur = await self._state("GET", path)
+            kw = {"message": message, "content": base64.b64encode(json.dumps(data, indent=1).encode()).decode()}
+            if cur:
+                kw["sha"] = cur["sha"]
+            await self._state("PUT", path, **kw)
+            return True
+        except Exception:
+            log.exception("couldn't write %s", path)
+            return False
 
     async def load_pending(self) -> None:
         if self._pending_loaded or not self.gh_token:
@@ -393,6 +435,11 @@ class Agent:
                 sides.append({"team": sd["team"], "name": crew or sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps})
             new_id = max(g["id"] for g in games) + 1 if games else 1
             games.append({"id": new_id, "full": True, "date": a.get("date", ""), "sides": sides})
+            try:
+                from .recap import recap
+                self.last_recap = recap({"sides": sides})
+            except Exception:
+                self.last_recap = ""
             msg = f"Add game {new_id}: {sides[0]['team']} {sides[0]['pts']}-{sides[1]['pts']} {sides[1]['team']}"
         else:
             g = labels.get(a["label"].strip().lower())
@@ -436,8 +483,11 @@ class Agent:
             await channel.send(f"Cancelled by {user.name}.")
             return
         try:
+            self.last_recap = ""
             done = await self.apply(change, user.name)
-            await channel.send(f"Published: {done}. The site rebuilds in about a minute; my stats catch up within 10 minutes.")
+            rc = f"\n> {self.last_recap}" if change["kind"] == "add_game" and self.last_recap else ""
+            await channel.send(f"Published: {done}.{rc}\nThe site rebuilds in about a minute.",
+                               allowed_mentions=discord.AllowedMentions.none())
             for ch_id, msg_id in change.get("sources", []):  # mark the screenshots as done
                 try:
                     ch = self.client.get_channel(ch_id) or await self.client.fetch_channel(ch_id)

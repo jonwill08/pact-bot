@@ -146,3 +146,14 @@ Approved changes are committed to the `pact-stats` repo, which rebuilds the site
 | `GITHUB_TOKEN` | Fine-grained token with Contents read/write on `jonwill08/pact-stats` only. Without it, the bot can't propose edits. |
 | `GITHUB_REPO` | Default `jonwill08/pact-stats` |
 | `LEAGUE_NOTES_URL` | Optional; default is `league_notes.md` next to `LEAGUE_DATA_URL` |
+
+
+## Recaps and the weekly digest
+
+- When a game is approved, the bot's "Published" message includes a one-line recap
+  (`pactbot/recap.py`, a copy of `recap.py` in the site repo; keep them identical).
+- Every Sunday from 8 PM Eastern the bot posts the week's digest to `DIGEST_CHANNEL_ID`: records for the week,
+  Player of the Week, game of the week, standings with movement and games left, game score leaders, and
+  season highs or league records set that week. It remembers the last post in `digest.json` on the
+  `bot-state` branch of the site repo, so a restart won't post it twice.
+- `/digest` shows anyone a private preview. Allowlisted users can also ask the bot to post it.

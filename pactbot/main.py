@@ -26,7 +26,7 @@ async def run() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
     token = env("DISCORD_TOKEN", required=True)
     guild_id = int(env("GUILD_ID", required=True))
-    site = env("SITE_URL", "")
+    site = env("SITE_URL", "") or ((env("LEAGUE_DATA_URL", "") or "").rsplit("/", 1)[0] + "/" if env("LEAGUE_DATA_URL") else "")
     secret = env("MCP_SECRET")
     port = int(env("PORT", "8000"))
     categories = [c.strip() for c in (env("MCP_CATEGORIES", "") or "").split(",") if c.strip()]
@@ -59,12 +59,54 @@ async def run() -> None:
         if asker.enabled:
             await asker.agent.on_reaction(payload, asker.ok)
 
+    from .agent import today_et
+    from .digest import build_digest
+
+    @tree.command(name="digest", description="Preview this week's league digest (only you see it)", guild=guild)
+    async def digest_cmd(interaction: discord.Interaction):
+        league.maybe_refresh()
+        text = build_digest(league.raw, today_et(), site) or "No games were played in the last 7 days."
+        await interaction.response.send_message(text, ephemeral=True)
+
+    async def digest_loop():
+        """Posts the digest once every Sunday evening (Eastern) to DIGEST_CHANNEL_ID."""
+        chan = int(env("DIGEST_CHANNEL_ID", "0") or 0)
+        hour = int(env("DIGEST_HOUR", "20") or 20)
+        if not chan:
+            log.info("DIGEST_CHANNEL_ID not set: weekly digest won't auto-post (/digest still previews it)")
+            return
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        await client.wait_until_ready()
+        posted = ""
+        while not client.is_closed():
+            try:
+                now = datetime.now(ZoneInfo("America/New_York"))
+                key = now.date().isoformat()
+                if now.weekday() == 6 and now.hour >= hour and posted != key:
+                    state = await asker.agent.get_state("digest.json") if asker.enabled else {}
+                    if state.get("last") == key:
+                        posted = key
+                    else:
+                        league.load()
+                        text = build_digest(league.raw, now.date(), site)
+                        if text:
+                            ch = client.get_channel(chan) or await client.fetch_channel(chan)
+                            await ch.send(text, allowed_mentions=discord.AllowedMentions.none())
+                            log.info("Posted the weekly digest to %s", chan)
+                        posted = key
+                        if asker.enabled:
+                            await asker.agent.put_state("digest.json", {"last": key}, "PactBot weekly digest posted")
+            except Exception:
+                log.exception("weekly digest failed")
+            await asyncio.sleep(600)
+
     @client.event
     async def on_ready():
         synced = await tree.sync(guild=guild)
         log.info("Logged in as %s; synced %d slash commands", client.user, len(synced))
 
-    tasks = [client.start(token)]
+    tasks = [client.start(token), digest_loop()]
     if secret:
         from .mcp_server import build
         mcp = build(client, guild_id, league, secret, categories)
