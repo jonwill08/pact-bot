@@ -130,8 +130,8 @@ def _schedule_len(n: int) -> int:
     return PER_OPP * (n - 1) if n >= 2 else 0
 
 
-def _book(raw: dict, extra: dict | None = None) -> _Book | None:
-    """Regular-season totals and records. ``extra`` is a game not in ``raw`` yet."""
+def _book(raw: dict, extra: dict | list | None = None) -> _Book | None:
+    """Regular-season totals and records. ``extra`` is one game, or a list of games, not in ``raw`` yet."""
     seasons = raw.get("seasons") or {}
     current = str(raw.get("current_season", ""))
     if current not in seasons:
@@ -191,8 +191,9 @@ def _book(raw: dict, extra: dict | None = None) -> _Book | None:
     for sk, S in seasons.items():
         for g in S.get("games") or []:
             eat(str(sk), g)
-    if extra is not None:
-        eat(current, extra)
+    extras = extra if isinstance(extra, list) else ([extra] if extra else [])
+    for g in extras:
+        eat(current, g)
 
     for sk, by_name in totals.items():
         for name, tots in by_name.items():
@@ -380,25 +381,30 @@ def _game_break_line(name: str, index: int, value: int, rec: _Rec, current: str,
             f"({_was(rec, current, hidden, name)})")
 
 
-def publish_note(raw: dict, game: dict) -> str:
-    """Up to two lines about the game just published, or "" when it changes nothing in range.
-
-    ``raw`` is league.json before this game is in it.
-    """
-    if not game or game.get("playoff"):
-        return ""
+def _publish_events(raw: dict, games: list[dict]) -> list[tuple]:
+    """Record lines for one or more games that are not in ``raw`` yet. Same rules as a single publish."""
+    games = [g for g in games if g and not g.get("playoff")]
+    if not games:
+        return []
     pre = _book(raw)
-    post = _book(raw, game)
+    post = _book(raw, games)
     if pre is None or post is None:
-        return ""
+        return []
     events: list[tuple] = []
     current = post.current
     hidden = post.hidden
 
+    for game in games:
+        _events_for_game(game, pre, post, current, hidden, events)
+    events.sort()
+    return events
+
+
+def _events_for_game(game, pre, post, current, hidden, events) -> None:
     for sd in game.get("sides") or []:
         team = sd.get("team") or ""
         for p in sd.get("players") or []:
-            if p.get("note") == "Graded out":
+            if p.get("note") == "Graded out" or p.get("greyed"):
                 continue
             name = p.get("p")
             if not name or name in hidden:
@@ -458,7 +464,7 @@ def publish_note(raw: dict, game: dict) -> str:
                                        f"{name} needs **{gap}** more {_unit(i, gap)} for the single-season record "
                                        f"({_mark(post_rec, current, hidden)})"))
 
-    events.sort()
+def _join_events(events: list[tuple], cap: int) -> str:
     lines: list[str] = []
     seen: set[str] = set()
     for *_, text in events:
@@ -466,9 +472,24 @@ def publish_note(raw: dict, game: dict) -> str:
             continue
         seen.add(text)
         lines.append(text)
-        if len(lines) >= PUBLISH_CAP:
+        if len(lines) >= cap:
             break
     return "\n".join(lines)
+
+
+def publish_note(raw: dict, game: dict) -> str:
+    """Up to two lines about the game just published, or "" when it changes nothing in range.
+
+    ``raw`` is league.json before this game is in it.
+    """
+    if not game or not isinstance(game, dict):
+        return ""
+    return _join_events(_publish_events(raw, [game]), PUBLISH_CAP)
+
+
+def batch_notes(raw: dict, games: list[dict], cap: int = 4) -> str:
+    """Reach lines for a batch of games published together. ``raw`` is league.json from before any of them."""
+    return _join_events(_publish_events(raw, games), cap)
 
 
 def published_message(done: str, recap: str, note: str) -> str:
