@@ -1,7 +1,8 @@
 """records_watch: the Q&A tool for records, near misses, and season chases."""
 import datetime as dt
+import re
 
-from pactbot.reach import records_watch
+from pactbot.reach import digest_lines, records_watch
 
 TODAY = dt.date(2026, 12, 9)
 
@@ -99,6 +100,28 @@ def test_hidden_player_and_unknown_stat():
     text = records_watch(raw, TODAY, kind="single_game")
     assert "Ace" not in text
     assert records_watch(sample(), TODAY, stat="turnovers").startswith("Unknown stat")
+
+
+def test_digest_and_records_watch_agree_on_the_record_and_the_gap():
+    """Both paths read _book(): regular season only, every season, graded-out lines skipped.
+    The digest caps the list. The tool lists everyone inside the gap. The record and the
+    gap for anyone the digest names have to match the tool.
+    """
+    raw = sample()
+    digest = "\n".join(digest_lines(raw, TODAY))
+    watch = records_watch(raw, TODAY, kind="both", days=21)
+    season_hits = list(re.finditer(
+        r"(\w+) needs \*\*(\d+)\*\* more (\w+) for the single-season record \((\d+), ([^)]+)\)", digest))
+    game_hits = list(re.finditer(
+        r"(\w+) is \*\*(\d+)\*\* (\w+) off the single-game record \((\d+), ([^)]+)\)", digest))
+    assert season_hits and game_hits
+    for m in season_hits:
+        name, gap, stat, rec, holder = m.groups()
+        assert f"{stat}: {rec}, {holder}" in watch
+        assert f"{name}: " in watch and f"needs {gap} more for {rec} ({holder})" in watch
+    for m in game_hits:
+        name, gap, unit, rec, holder = m.groups()
+        assert f"{name}: " in watch and f"{gap} {unit} short of {rec} ({holder})" in watch
 
 
 def test_agent_prompt_points_at_the_tool():
