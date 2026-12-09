@@ -81,6 +81,7 @@ class _Player:
         self.team = ""
         self.best = {k: 0 for k, _, _ in CATS}
         self.best_date = {k: "" for k, _, _ in CATS}
+        self.best_label = {k: "" for k, _, _ in CATS}
 
 
 class _Book:
@@ -184,9 +185,12 @@ def _book(raw: dict, extra: dict | list | None = None) -> _Book | None:
                     if v > pl.best[k]:
                         pl.best[k] = v
                         pl.best_date[k] = g.get("date") or ""
+                        pl.best_label[k] = g.get("label") or ""
                     elif v == pl.best[k] and v > 0 and g.get("date"):
                         # Same high later in the file: the recent date is what the 21-day window sees.
                         pl.best_date[k] = g.get("date")
+                        if g.get("label"):
+                            pl.best_label[k] = g.get("label")
 
     for sk, S in seasons.items():
         for g in S.get("games") or []:
@@ -508,3 +512,193 @@ def published_message(done: str, recap: str, note: str) -> str:
     if len(text) <= 2000:
         return text
     return build("")
+
+
+MAX_WATCH_DAYS = 60
+_STAT_NAMES = {
+    "pt": "pts", "pts": "pts", "point": "pts", "points": "pts", "scoring": "pts",
+    "reb": "reb", "rebound": "reb", "rebounds": "reb", "boards": "reb",
+    "ast": "ast", "assist": "ast", "assists": "ast",
+    "stl": "stl", "steal": "stl", "steals": "stl",
+    "blk": "blk", "block": "blk", "blocks": "blk",
+}
+
+
+def _parse_stat(stat: str | None) -> str | None:
+    if not stat or not str(stat).strip():
+        return None
+    key = _STAT_NAMES.get(str(stat).strip().lower())
+    if key:
+        return key
+    raise ValueError(str(stat).strip())
+
+
+def _parse_kind(kind: str | None) -> str:
+    k = (kind or "both").strip().lower().replace("-", "_").replace(" ", "_")
+    if k in ("single", "single_game", "game", "games", "near", "near_miss", "near_misses"):
+        return "single_game"
+    if k in ("season", "seasons", "total", "totals", "chase", "chases"):
+        return "season"
+    return "both"
+
+
+def _within_days(date_text: str, today: dt.date, days: int) -> bool:
+    if not (date_text or "").strip():
+        return True
+    from .digest import game_date
+    d = game_date(date_text, today)
+    if d is None:
+        return True
+    if d > today:
+        return False
+    return (today - d).days <= days
+
+
+def _pace_note(gap: int, gp: int, total: int, left: int) -> str:
+    if gp < MIN_GP:
+        pace = f"{total / gp:.1f}/g" if gp else "no games"
+        return f"{pace}, {left} left, pace not counted (under {MIN_GP} games)"
+    pace = total / gp
+    if left <= 0:
+        return f"{pace:.1f}/g, 0 left, not reachable"
+    if _in_reach(gap if gap > 0 else 1, gp, total, left):
+        return f"{pace:.1f}/g, {left} left, reachable at that pace"
+    return f"{pace:.1f}/g, {left} left, not reachable at that pace"
+
+
+def records_watch(raw: dict, today: dt.date, kind: str = "both", days: int = SINGLE_GAME_DAYS,
+                  player: str | None = None, stat: str | None = None, closest: int | None = None) -> str:
+    """Plain-text record book for the Q&A agent. Numbers come only from regular-season box scores.
+
+    Default gaps match the digest: 1–2 short of a single-game record, 50 points or 15 otherwise
+    for a season total. ``closest`` returns that many nearest chasers even past those gaps.
+    A named player is always included. ``days`` filters single-game near misses (max 60).
+    """
+    try:
+        stat_key = _parse_stat(stat)
+    except ValueError as e:
+        return f"Unknown stat '{e}'. Use pts, reb, ast, stl, or blk."
+    book = _book(raw)
+    if book is None:
+        return "No season data in league.json."
+    try:
+        days_n = int(days if days is not None else SINGLE_GAME_DAYS)
+    except (TypeError, ValueError):
+        days_n = SINGLE_GAME_DAYS
+    capped = days_n > MAX_WATCH_DAYS
+    days_n = min(MAX_WATCH_DAYS, max(1, days_n))
+    try:
+        top_n = None if closest is None or closest == "" else max(1, min(20, int(closest)))
+    except (TypeError, ValueError):
+        top_n = None
+    which = _parse_kind(kind)
+    want = [i for i, (k, _, _) in enumerate(CATS) if stat_key is None or k == stat_key]
+    who = (player or "").strip()
+    who_l = who.lower()
+
+    def named(name: str) -> bool:
+        return not who or name.lower() == who_l
+
+    lines: list[str] = []
+    if capped:
+        lines.append(f"Lookback capped at {MAX_WATCH_DAYS} days.")
+    if top_n:
+        lines.append(f"Closest {top_n}, usual gaps not applied (digest uses 1–2 for a game, 50 points / 15 otherwise for a season).")
+    else:
+        lines.append("Digest gaps: a single game is close at 1–2 short. A season total is close at 50 points, or 15 for rebounds, assists, steals, and blocks, and only if that gap fits in the games left at the current pace.")
+
+    def record_block(title: str, recs: dict) -> None:
+        lines.append("")
+        lines.append(title)
+        for i in want:
+            k, _, many = CATS[i]
+            rec = recs[k]
+            holder = _holder_text(rec.holders, book.current, book.hidden) if rec.value else ""
+            lines.append(f"{many}: {rec.value}" + (f", {holder}" if holder else ", none yet"))
+
+    if which in ("both", "single_game"):
+        record_block("Single-game records (regular season, any season)", book.game_rec)
+    if which in ("both", "season"):
+        record_block("Single-season records (regular-season totals)", book.season_rec)
+
+    if which in ("both", "single_game"):
+        misses = []
+        for name, pl in book.players.items():
+            if name in book.hidden or not named(name) or not _watched(book, name):
+                continue
+            for i in want:
+                k, one, many = CATS[i]
+                rec = book.game_rec[k]
+                best = pl.best[k]
+                if rec.value <= 0 or best <= 0:
+                    continue
+                gap = rec.value - best
+                if gap <= 0:
+                    continue
+                in_window = _within_days(pl.best_date[k], today, days_n)
+                if not in_window and not who:
+                    continue
+                if top_n is None and not who and gap > SINGLE_GAME_GAP:
+                    continue
+                when = ", ".join(x for x in (pl.best_label[k], pl.best_date[k]) if x) or "date unknown"
+                outside = "" if in_window else f", outside the {days_n}-day window"
+                unit = one if gap == 1 else many
+                holder = _holder_text(rec.holders, book.current, book.hidden) or "the record"
+                misses.append((gap / max(SINGLE_GAME_GAP, 1), gap, i, name.lower(),
+                               f"{name}: {best} {many}, {gap} {unit} short of {rec.value} ({holder}). {when}{outside}."))
+        misses.sort()
+        if top_n:
+            misses = misses[:top_n]
+        lines.append("")
+        lines.append(f"Single-game near misses (last {days_n} days)" if not who else f"Single-game, {who}")
+        if misses:
+            lines += [m[-1] for m in misses]
+        else:
+            lines.append("None.")
+
+    if which in ("both", "season"):
+        chases = []
+        for name, pl in book.players.items():
+            if name in book.hidden or not named(name) or not _watched(book, name):
+                continue
+            left = _left(book, _team_of(book, name))
+            for i in want:
+                k, _, many = CATS[i]
+                rec = book.season_rec[k]
+                if rec.value <= 0:
+                    continue
+                gap = rec.value - pl.totals[k]
+                if gap < 0 or pl.gp <= 0:
+                    continue
+                if gap == 0 and len(rec.holders) < 2:
+                    continue
+                # No games left means he can't add to the total, so he isn't closing in.
+                if not who and left <= 0:
+                    continue
+                if top_n is None and not who and gap > SEASON_GAP[k]:
+                    continue
+                pace = _pace_note(max(gap, 1), pl.gp, pl.totals[k], left)
+                holder = _holder_text(rec.holders, book.current, book.hidden) or "the record"
+                if gap == 0:
+                    text = f"{name}: {pl.totals[k]} {many}, tied for {rec.value} ({holder}). One more owns it. {pace}."
+                    rank_gap = 0
+                else:
+                    text = f"{name}: {pl.totals[k]} {many}, needs {gap} more for {rec.value} ({holder}). {pace}."
+                    rank_gap = gap
+                chases.append((_closeness(rank_gap, SEASON_GAP[k]), rank_gap, i, name.lower(), text))
+        chases.sort()
+        if top_n:
+            chases = chases[:top_n]
+        lines.append("")
+        lines.append(f"Season chases" + (f", {who}" if who else ""))
+        if chases:
+            lines += [c[-1] for c in chases]
+        else:
+            lines.append("None inside the gap with games left.")
+    if who and not any(n.lower() == who_l for n in book.players):
+        lines.append("")
+        lines.append(f"No regular-season games for {who} this season.")
+    text = "\n".join(lines).strip()
+    if len(text) > 6000:
+        text = text[:5999] + "…"
+    return text
