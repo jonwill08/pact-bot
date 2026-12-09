@@ -74,6 +74,7 @@ class Agent:
         self._pending_loaded = False
         self.proposed = 0
         self.last_recap = ""
+        self.last_game = None
 
     # ---------------- context ----------------
     def hidden(self) -> dict:
@@ -148,7 +149,7 @@ class Agent:
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "player": {"type": "string"}}, "required": ["label", "player"]}},
         {"name": "set_game_date", "description": "Propose changing a game's date. Needs approval.",
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "date": {"type": "string"}}, "required": ["label", "date"]}},
-        {"name": "weekly_digest", "description": "The weekly league digest for the last 7 days (Player of the Week, game of the week, standings with movement, game score leaders, records). Returns ready-to-post Discord text: when asked to post or show the digest, reply with exactly that text and nothing else.",
+        {"name": "weekly_digest", "description": "The weekly league digest for the last 7 days (Player of the Week, game of the week, standings with movement, game score leaders, records set, records within reach). Returns ready-to-post Discord text: when asked to post or show the digest, reply with exactly that text and nothing else.",
          "input_schema": {"type": "object", "properties": {}}},
     ]
 
@@ -410,6 +411,7 @@ class Agent:
         return base if base.lower().startswith("team") else f"Team {base}"
 
     async def apply(self, change: dict, approver: str) -> str:
+        self.last_game = None
         path = f"games_s{self.league.current}.json" if self.league.current != "1" else "games.json"
         cur = await self._gh("GET", path)
         games = json.loads(base64.b64decode(cur["content"]))
@@ -435,6 +437,8 @@ class Agent:
                 sides.append({"team": sd["team"], "name": crew or sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps})
             new_id = max(g["id"] for g in games) + 1 if games else 1
             games.append({"id": new_id, "full": True, "date": a.get("date", ""), "sides": sides})
+            # league.json doesn't have this game yet; the reach note is computed against that snapshot.
+            self.last_game = {"date": a.get("date", ""), "playoff": False, "full": True, "sides": sides}
             try:
                 from .recap import recap
                 self.last_recap = recap({"sides": sides})
@@ -485,8 +489,12 @@ class Agent:
         try:
             self.last_recap = ""
             done = await self.apply(change, user.name)
-            rc = f"\n> {self.last_recap}" if change["kind"] == "add_game" and self.last_recap else ""
-            await channel.send(f"Published: {done}.{rc}\nThe site rebuilds in about a minute.",
+            from .reach import publish_note, published_message
+            note = ""
+            if change["kind"] == "add_game" and self.last_game:
+                note = publish_note(self.league.raw or {}, self.last_game)
+            recap_line = self.last_recap if change["kind"] == "add_game" else ""
+            await channel.send(published_message(done, recap_line, note),
                                allowed_mentions=discord.AllowedMentions.none())
             for ch_id, msg_id in change.get("sources", []):  # mark the screenshots as done
                 try:
