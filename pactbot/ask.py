@@ -169,13 +169,17 @@ class Asker:
         if now - self.last.get(msg.author.id, 0) < 4:
             return
         self.last[msg.author.id] = now
+        question = self._clean(msg) or "Say hi and list what you can answer."
+        drop = re.match(r"^drop\s+(\d+)\s*$", question, re.I)
+        if drop and msg.reference and msg.reference.message_id:
+            if await self.agent.drop_pending(msg.reference.message_id, int(drop.group(1)), msg.channel):
+                return
         if date.today() != self.day:
             self.day, self.count = date.today(), 0
         if self.count >= self.daily_cap:
             await msg.reply("Daily question limit reached. Back tomorrow.", mention_author=False)
             return
         self.count += 1
-        question = self._clean(msg) or "Say hi and list what you can answer."
         messages = await self._history(msg) + [{"role": "user", "content": f"{msg.author.display_name}: {question}"}]
         try:
             await msg.channel.typing()

@@ -12,6 +12,9 @@ from datetime import date
 import discord
 import httpx
 
+from .batch import (
+    IMAGE_CAP, LOOKBACK_DAYS, Shot, approval_text, canon_team, dedupe_games, drop_index, select_shots, summary_text,
+)
 from .data import League
 
 log = logging.getLogger("pactbot.agent")
@@ -30,9 +33,9 @@ Rules:
 - Media mode (roasts, interview questions): go hard, but only about basketball, stats and league drama. No slurs, nothing about anyone's real life, looks, family or money.
 
 Updating the site:
-- You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts a summary and a commissioner or the site owner must react {good} to approve. Don't claim the site is updated. When you propose, the proposal shows only the score and each team's player of the game; use notes only for a real problem, in one short sentence. The proposal is the only message posted, and any other text you write that turn is dropped.
-- Screenshots can come attached to the message, on the message they replied to, or from every screenshot posted in the channel in the last two days that doesn't have a check-mark reaction yet (the bot fetches those automatically when asked to add or read games, and checks them off once a game from them is published). If the images you got don't look like what they meant, say so.
-- When box score screenshots are attached and someone asks to add them, read every line carefully: team score, then for each player in screenshot order: gamertag, grade, PTS, REB, AST, STL, BLK, TO, FGM/FGA, 3PM/3PA, FTM/FTA. Note anyone shown greyed out. One add_game call per game. Skip exact duplicate screenshots, and skip any game already on the site (same two teams and same final score as a game in the latest games list or the games tool). Identify the team by its players (crew names in the screenshot are unreliable). Ask for the date if nobody gave one.
+- You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts ONE approval for every add_game you call this turn, then a commissioner or the site owner reacts {good}. Don't claim the site is updated. Notes on a game are one short sentence, only when something is wrong. Any other text you write that turn is dropped once the approval is posted.
+- One @mention already attaches every unchecked box-score screenshot from the channel in the last 7 days (no checkmark yet), oldest first, including several images on one message. They do not @ you per photo. Read every image. Call add_game once per game. Call flag_shot for a shot you can't read or that isn't a box score. Do not skip a game just because it was posted earlier. Identify the team by its players (crew names on the screenshot are unreliable). Use a date they typed in the message for every game that doesn't show its own. If they gave no date, leave date empty.
+- Skip a screenshot that is an exact duplicate of another game you already called add_game for. The bot also drops games already on the site (same two teams and same score).
 - Other edits (transactions, contracts, awards, site design) still go through omgimsobricked's Claude chat; say so if asked.
 
 Today is {today}. Current season: {season}. Qualified this season: {qual}+ games.
@@ -75,6 +78,9 @@ class Agent:
         self.proposed = 0
         self.last_recap = ""
         self.last_game = None
+        self.last_games: list[dict] = []
+        self.queued: list[dict] = []
+        self.flags: list[str] = []
 
     # ---------------- context ----------------
     def hidden(self) -> dict:
@@ -129,7 +135,9 @@ class Agent:
          "input_schema": {"type": "object", "properties": {"topic": {"type": "string", "enum": ["transactions", "contract_rules", "season2_reviews", "season3_previews", "media_day", "awards", "standings", "contracts"]},
                                                            "filter": {"type": "string", "description": "Optional team or player name to narrow results"},
                                                            "season": {"type": "string"}}, "required": ["topic"]}},
-        {"name": "add_game", "description": "Propose adding a game to the site. Needs approval before it goes live.",
+        {"name": "flag_shot", "description": "A screenshot in this batch that is not a readable new box score (unreadable, not a box score, or a duplicate of another shot you already added). Does not block the other games.",
+         "input_schema": {"type": "object", "properties": {"reason": {"type": "string", "description": "One short sentence."}}, "required": ["reason"]}},
+        {"name": "add_game", "description": "Queue one game for the single batch approval posted at the end of this turn. Call once per box score. Needs approval before it goes live.",
          "input_schema": {"type": "object", "properties": {
              "date": {"type": "string", "description": "e.g. 'Dec 8'"},
              "sides": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "object", "properties": {
@@ -303,6 +311,10 @@ class Agent:
     async def propose(self, msg: discord.Message, kind: str, a: dict) -> str:
         if not self.gh_token:
             return "Site updates aren't set up (no GITHUB_TOKEN). Tell them to send it to omgimsobricked."
+        if kind == "add_game":
+            # Every add_game this turn is one line on a single approval, posted when the turn ends.
+            self.queued.append(a)
+            return "Queued. All games this turn go on one approval message. Do not summarize them."
         text = self.describe(kind, a) + f"\n\nReact {GOOD} to publish or {BAD} to cancel (cutcarter or omgimsobricked)."
         try:
             m = await msg.reply(text[:1990], mention_author=False, allowed_mentions=discord.AllowedMentions.none())
@@ -403,15 +415,31 @@ class Agent:
     def _canon_team(name: str, known: set) -> str:
         """Match whatever the model wrote ("Team Cut (cutcarter)", "cut", "Team cut") to an existing team name,
         so a game never creates a second copy of a team in the standings."""
-        base = re.sub(r"\s*\(.*?\)\s*", " ", name).strip()
-        key = base.lower().replace("team", "").strip()
-        for t in known:
-            if t.lower().replace("team", "").strip() == key:
-                return t
-        return base if base.lower().startswith("team") else f"Team {base}"
+        return canon_team(name, known)
+
+    def _known_teams(self) -> set[str]:
+        known = {sd["team"] for g in self.league.games() for sd in g.get("sides", [])}
+        known |= {t["team"] for t in self.league.standings() if t.get("team")}
+        return known
+
+    def _normalize_side(self, sd: dict, known: set[str], games: list) -> dict:
+        team = self._canon_team(sd["team"], known)
+        ps = []
+        for p in sd["players"]:
+            row = {k: p[k] for k in ("p", "g", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft")}
+            if p.get("greyed"):
+                row.update(g="F", note="Graded out", pts=0, reb=0, ast=0, stl=0, blk=0, to=0, fg="0/0", tp="0/0", ft="0/0")
+            ps.append(row)
+        crew = next((x.get("name") for g in reversed(games) for x in g["sides"] if x["team"] == team and x.get("name")), "")
+        return {"team": team, "name": crew or sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps}
+
+    async def _commit_games(self, games: list, path: str, cur: dict, message: str) -> None:
+        body = json.dumps(games, indent=1, ensure_ascii=False) + "\n"
+        await self._gh("PUT", path, json={"message": message, "content": base64.b64encode(body.encode()).decode(), "sha": cur["sha"]})
 
     async def apply(self, change: dict, approver: str) -> str:
         self.last_game = None
+        self.last_games = []
         path = f"games_s{self.league.current}.json" if self.league.current != "1" else "games.json"
         cur = await self._gh("GET", path)
         games = json.loads(base64.b64decode(cur["content"]))
@@ -421,30 +449,33 @@ class Agent:
         for g in games:  # regular-season labels as the site numbers them
             n += 1
             labels[f"game {n}"] = g
-        if kind == "add_game":
+        if kind in ("add_game", "add_games"):
             known = {sd["team"] for g in games for sd in g["sides"]}
-            sides = []
-            for sd in a["sides"]:
-                sd["team"] = self._canon_team(sd["team"], known)
-                ps = []
-                for p in sd["players"]:
-                    row = {k: p[k] for k in ("p", "g", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft")}
-                    if p.get("greyed"):
-                        row.update(g="F", note="Graded out", pts=0, reb=0, ast=0, stl=0, blk=0, to=0, fg="0/0", tp="0/0", ft="0/0")
-                    ps.append(row)
-                # Crew = the team's usual crew name (the one on the standings), not whatever the 2K screen showed.
-                crew = next((x.get("name") for g in reversed(games) for x in g["sides"] if x["team"] == sd["team"] and x.get("name")), "")
-                sides.append({"team": sd["team"], "name": crew or sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps})
-            new_id = max(g["id"] for g in games) + 1 if games else 1
-            games.append({"id": new_id, "full": True, "date": a.get("date", ""), "sides": sides})
-            # league.json doesn't have this game yet; the reach note is computed against that snapshot.
-            self.last_game = {"date": a.get("date", ""), "playoff": False, "full": True, "sides": sides}
+            incoming = [a] if kind == "add_game" else list(a.get("games") or [])
+            next_id = max(g["id"] for g in games) + 1 if games else 1
+            added = []
+            for one in incoming:
+                sides = [self._normalize_side(sd, known, games) for sd in one["sides"]]
+                for sd in sides:
+                    known.add(sd["team"])
+                games.append({"id": next_id, "full": True, "date": one.get("date", ""), "sides": sides})
+                added.append({"id": next_id, "date": one.get("date", ""), "playoff": False, "full": True, "sides": sides})
+                next_id += 1
+            # league.json doesn't have these yet; the reach note is computed against that snapshot.
+            self.last_games = added
+            self.last_game = added[-1] if len(added) == 1 else None
             try:
                 from .recap import recap
-                self.last_recap = recap({"sides": sides})
+                self.last_recap = recap({"sides": added[-1]["sides"]}) if len(added) == 1 else ""
             except Exception:
                 self.last_recap = ""
-            msg = f"Add game {new_id}: {sides[0]['team']} {sides[0]['pts']}-{sides[1]['pts']} {sides[1]['team']}"
+            if not added:
+                return "Nothing to add."
+            if len(added) == 1:
+                s0, s1 = added[0]["sides"]
+                msg = f"Add game {added[0]['id']}: {s0['team']} {s0['pts']}-{s1['pts']} {s1['team']}"
+            else:
+                msg = f"Add {len(added)} games ({added[0]['id']}–{added[-1]['id']})"
         else:
             g = labels.get(a["label"].strip().lower())
             if not g:
@@ -462,10 +493,51 @@ class Agent:
             else:
                 g["date"] = a["date"]
                 msg = f"Set {a['label']} date to {a['date']}"
-        body = json.dumps(games, indent=1, ensure_ascii=False) + "\n"
-        await self._gh("PUT", path, json={"message": f"{msg} (PactBot, approved by {approver})",
-                                          "content": base64.b64encode(body.encode()).decode(), "sha": cur["sha"]})
+        await self._commit_games(games, path, cur, f"{msg} (PactBot, approved by {approver})")
         return msg
+
+    async def _edit_or_send(self, channel, message_id: int, text: str) -> None:
+        """Edit the approval message. Sending a new one is the fallback if the edit fails."""
+        mentions = discord.AllowedMentions.none()
+        try:
+            posted = await channel.fetch_message(message_id)
+            await posted.edit(content=text[:2000], allowed_mentions=mentions)
+            return
+        except discord.HTTPException:
+            log.exception("couldn't edit the approval message")
+        await channel.send(text[:2000], allowed_mentions=mentions)
+
+    async def drop_pending(self, message_id: int, index: int, channel) -> bool:
+        """Remove game `index` (1-based) from a batch approval and rewrite that message. False if it isn't one."""
+        if message_id not in self.pending:
+            await self.load_pending()
+        change = self.pending.get(message_id)
+        if not change or change.get("kind") != "add_games":
+            return False
+        games = change["args"].get("games") or []
+        if index < 1 or index > len(games):
+            return False
+        gone = games.pop(index - 1)
+        sides = gone.get("sides") or [{}, {}]
+        label = f"{sides[0].get('team', '?')} {sides[0].get('pts', '?')}–{sides[1].get('pts', '?')} {sides[1].get('team', '?')}"
+        change.setdefault("dropped", []).append(label)
+        if not games:
+            self.pending.pop(message_id, None)
+            await self.save_pending()
+            await self._edit_or_send(channel, message_id, f"Nothing left to add. Cancelled.\nDropped: {label}")
+            return True
+        self.pending[message_id] = change
+        await self.save_pending()
+        await self._edit_or_send(channel, message_id, approval_text(games, change["args"].get("flags")))
+        return True
+
+    async def _checkmark_sources(self, sources: list) -> None:
+        for ch_id, msg_id in sources:
+            try:
+                ch = self.client.get_channel(ch_id) or await self.client.fetch_channel(ch_id)
+                await (await ch.fetch_message(msg_id)).add_reaction(GOOD)
+            except discord.HTTPException:
+                pass
 
     async def on_reaction(self, payload: discord.RawReactionActionEvent, allowed) -> None:
         if payload.user_id == self.client.user.id:
@@ -475,43 +547,47 @@ class Agent:
         if payload.message_id not in self.pending:
             return
         emoji = str(payload.emoji)
-        if emoji not in (GOOD, BAD):
-            return
         user = self.client.get_user(payload.user_id) or await self.client.fetch_user(payload.user_id)
         if not allowed(user):
             return
         channel = self.client.get_channel(payload.channel_id) or await self.client.fetch_channel(payload.channel_id)
+        idx = drop_index(emoji)
+        if idx and self.pending[payload.message_id].get("kind") == "add_games":
+            await self.drop_pending(payload.message_id, idx, channel)
+            return
+        if emoji not in (GOOD, BAD):
+            return
         change = self.pending.pop(payload.message_id)
         await self.save_pending()
         if emoji == BAD:
-            await channel.send(f"Cancelled by {user.name}.")
+            await self._edit_or_send(channel, payload.message_id, f"Cancelled by {user.name}. Nothing added.")
             return
         try:
             self.last_recap = ""
             done = await self.apply(change, user.name)
-            from .reach import publish_note, published_message
-            note = ""
-            if change["kind"] == "add_game" and self.last_game:
-                note = publish_note(self.league.raw or {}, self.last_game)
-            recap_line = self.last_recap if change["kind"] == "add_game" else ""
-            await channel.send(published_message(done, recap_line, note),
-                               allowed_mentions=discord.AllowedMentions.none())
-            for ch_id, msg_id in change.get("sources", []):  # mark the screenshots as done
-                try:
-                    ch = self.client.get_channel(ch_id) or await self.client.fetch_channel(ch_id)
-                    await (await ch.fetch_message(msg_id)).add_reaction(GOOD)
-                except discord.HTTPException:
-                    pass
+            if change["kind"] == "add_games":
+                from .reach import batch_notes
+                note = batch_notes(self.league.raw or {}, self.last_games)
+                text = summary_text(self.last_games, note, user.name, change.get("dropped"))
+                await self._edit_or_send(channel, payload.message_id, text)
+            else:
+                from .reach import publish_note, published_message
+                note = publish_note(self.league.raw or {}, self.last_game) if change["kind"] == "add_game" and self.last_game else ""
+                recap_line = self.last_recap if change["kind"] == "add_game" else ""
+                await channel.send(published_message(done, recap_line, note),
+                                   allowed_mentions=discord.AllowedMentions.none())
+            await self._checkmark_sources(change.get("sources", []))
         except Exception as e:
             log.exception("apply failed")
             await channel.send(f"Couldn't publish ({type(e).__name__}). Nothing changed.")
 
     # ---------------- screenshots ----------------
-    WANTS_IMAGES = re.compile(r"\b(add|box ?scores?|screenshots?|games?|above|these|those|posted|read)\b", re.I)
+    async def collect_images(self, msg: discord.Message, question: str, limit: int = IMAGE_CAP) -> list[str]:
+        """Every unchecked box-score image from the last 7 days, plus this message and the one it replies to.
 
-    async def collect_images(self, msg: discord.Message, question: str, limit: int = 20) -> list[str]:
-        """Images on the message itself, on the message it replies to, or (when asked) recently posted in the channel.
-        Messages that already carry a check-mark reaction are treated as done and skipped."""
+        A checkmark (the 'added' marker) means skip that message. Oldest first. One @mention is enough;
+        the user does not tag the bot on each photo. Messages only partly included are not checkmarked later.
+        """
         self.sources = []
 
         def imgs(m: discord.Message) -> list[str]:
@@ -520,34 +596,34 @@ class Agent:
         def checked(m: discord.Message) -> bool:
             return any(str(r.emoji) in (GOOD, "✔️", "☑️") for r in m.reactions)
 
-        found = imgs(msg)
-        if found:
-            self.sources.append(msg)
+        seen: set[int] = set()
+        rows: list[tuple[discord.Message, Shot]] = []
+
+        def add(m: discord.Message) -> None:
+            if m is None or m.id in seen:
+                return
+            seen.add(m.id)
+            rows.append((m, Shot(m.created_at, imgs(m), checked(m), m.author == self.client.user, m.id)))
+
+        add(msg)
         ref = msg.reference.resolved if msg.reference else None
-        if isinstance(ref, discord.Message) and imgs(ref):
-            found = imgs(ref) + found
-            self.sources.insert(0, ref)
-        if found or not self.WANTS_IMAGES.search(question):
-            return found[:limit]
-        # Nothing attached: gather every unchecked screenshot posted in the channel in the last two days,
-        # even when they're spread across separate messages with chatter between.
-        recent: list[tuple[discord.Message, list[str]]] = []
+        if isinstance(ref, discord.Message):
+            add(ref)
         try:
-            async for m in msg.channel.history(limit=200, before=msg):
-                if (msg.created_at - m.created_at).total_seconds() > 2 * 86400:
+            async for m in msg.channel.history(limit=400, before=msg):
+                if (msg.created_at - m.created_at).total_seconds() > LOOKBACK_DAYS * 86400:
                     break
-                if m.author == self.client.user or checked(m) or not imgs(m):
-                    continue
-                recent.insert(0, (m, imgs(m)))
+                add(m)
         except discord.HTTPException:
-            return []
+            pass
+        chosen, leftover = select_shots([s for _, s in rows], msg.created_at, limit=limit)
+        by_id = {m.id: m for m, _ in rows}
         out: list[str] = []
-        for m, urls in recent:
-            if len(out) + len(urls) > limit:
-                break
-            out += urls
-            self.sources.append(m)
-        self.more_images = sum(len(u) for _, u in recent) - len(out)
+        for shot in chosen:
+            out += shot.images
+            if not shot.partial:
+                self.sources.append(by_id[shot.ident])
+        self.more_images = leftover
         return out
 
     # ---------------- conversation ----------------
@@ -562,10 +638,48 @@ class Agent:
                 out.append({"type": "tool_use", "id": b["id"], "name": b["name"], "input": b.get("input") or {}})
         return out
 
-    async def _call(self, http: httpx.AsyncClient, tools: list, messages: list) -> httpx.Response:
+    async def flush_batch(self, msg: discord.Message) -> str:
+        """One approval for every add_game queued this turn. A reply string when nothing needs approval."""
+        queued, model_flags = self.queued, list(self.flags)
+        self.queued, self.flags = [], []
+        if not queued and not model_flags:
+            return ""
+        try:
+            existing, known = self.league.games(), self._known_teams()
+        except Exception:
+            existing, known = [], set()
+        keep, skipped = dedupe_games(queued, existing, known)
+        flags = skipped + model_flags
+        if not keep:
+            site_dupes = queued and not model_flags and all(
+                s.startswith("already on the site") or s.startswith("duplicate in this batch") for s in skipped)
+            if site_dupes:
+                await self._checkmark_sources([(m.channel.id, m.id) for m in self.sources])
+            self.proposed = 0
+            lines = ["Nothing new to add."] + [f"⚠️ {f}" for f in flags]
+            return "\n".join(lines)[:2000]
+        text = approval_text(keep, flags)
+        mentions = discord.AllowedMentions.none()
+        try:
+            posted = await msg.reply(text[:2000], mention_author=False, allowed_mentions=mentions)
+        except discord.HTTPException:
+            posted = await msg.channel.send(text[:2000], allowed_mentions=mentions)
+        self.proposed += 1
+        try:
+            await posted.add_reaction(GOOD)
+            await posted.add_reaction(BAD)
+        except discord.Forbidden:
+            log.warning("Missing Add Reactions permission; approvers can still add the reactions themselves")
+        self.pending[posted.id] = {"kind": "add_games", "args": {"games": keep, "flags": flags},
+                                   "by": msg.author.name, "dropped": [],
+                                   "sources": [(x.channel.id, x.id) for x in self.sources]}
+        await self.save_pending()
+        return ""
+
+    async def _call(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int = 4000) -> httpx.Response:
         def post():
             return http.post(API_URL, headers={"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                             json={"model": self.model, "max_tokens": 4000, "system": self.system(), "tools": tools, "messages": messages})
+                             json={"model": self.model, "max_tokens": max_tokens, "system": self.system(), "tools": tools, "messages": messages})
         r = await post()
         if r.status_code == 400:
             log.error("Claude API 400: %s", r.text[:2000])
@@ -592,16 +706,25 @@ class Agent:
         imgs = await self.collect_images(msg, question)
         more = getattr(self, "more_images", 0)
         self.more_images = 0
-        note = (f" [{len(imgs)} screenshot(s) attached, oldest first" + (f"; {more} more were posted after these, ask again after approving these and the rest will be picked up" if more else "") + "]") if imgs else ""
+        note = ""
+        if imgs:
+            note = f" [{len(imgs)} unchecked box-score screenshot(s) from the last {LOOKBACK_DAYS} days, oldest first."
+            if more:
+                note += f" {more} more unchecked images are still in the channel; they are picked up on the next @ after these are approved."
+            note += " Read every image. add_game once per game. flag_shot if you can't read one. One approval covers the whole batch.]"
         content: list[dict] = [{"type": "text", "text": f"{msg.author.name}: {question}{note}"}]
         content += [{"type": "image", "source": {"type": "url", "url": u}} for u in imgs]
         messages = history + [{"role": "user", "content": content}]
-        tools = self.TOOLS if self.gh_token else [t for t in self.TOOLS if t["name"] not in ("add_game", "grade_out", "set_game_date")]
+        blocked = ("add_game", "grade_out", "set_game_date", "flag_shot")
+        tools = self.TOOLS if self.gh_token else [t for t in self.TOOLS if t["name"] not in blocked]
         final = ""
         self.proposed = 0
-        async with httpx.AsyncClient(timeout=120) as http:
-            for _ in range(8):
-                r = await self._call(http, tools, messages)
+        self.queued = []
+        self.flags = []
+        rounds = 16 if len(imgs) > 4 else 8
+        async with httpx.AsyncClient(timeout=180) as http:
+            for _ in range(rounds):
+                r = await self._call(http, tools, messages, max_tokens=8000 if len(imgs) > 4 else 4000)
                 body = r.json()
                 blocks = self._clean_blocks(body.get("content", []))
                 messages.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "(no text)"}]})
@@ -612,7 +735,11 @@ class Agent:
                 results = []
                 for u in uses:
                     try:
-                        if u["name"] in ("add_game", "grade_out", "set_game_date"):
+                        if u["name"] == "flag_shot":
+                            reason = (u.get("input") or {}).get("reason") or "unreadable screenshot"
+                            self.flags.append(str(reason)[:200])
+                            out = "Noted on the batch approval. The other games still go through."
+                        elif u["name"] in ("add_game", "grade_out", "set_game_date"):
                             out = await self.propose(msg, u["name"], u["input"])
                         else:
                             out = self.run_tool(u["name"], u["input"])
@@ -622,6 +749,9 @@ class Agent:
                     out = str(out or "Nothing found.")[:15000]
                     results.append({"type": "tool_result", "tool_use_id": u["id"], "content": out})
                 messages.append({"role": "user", "content": results})
+        batch_reply = await self.flush_batch(msg)
         if self.proposed:
-            return ""  # the proposal message already says everything
+            return ""  # the one approval message already says everything
+        if batch_reply:
+            return batch_reply
         return final or "Done."
