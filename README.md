@@ -176,6 +176,35 @@ real-data check in `tests/test_validate_s3.py`.
   `bot-state` branch of the site repo, so a restart won't post it twice.
 - `/digest` shows anyone a private preview. Allowlisted users can also ask the bot to post it.
 
+## Streak alerts
+
+After a game (or batch) is published with ✅, the bot posts one extra short message (`**Streaks**` plus at most
+4 lines) when a streak passes a milestone, ties or breaks the all-time record for its type, or ends. Nothing is
+posted when nothing is notable. A failure here is only logged; it never affects publishing.
+
+The definitions mirror the site's Streaks page (`web/src/lib/streaks.ts` in pact-stats). They live in one table,
+`STREAK_TYPES` in `pactbot/streaks.py`, and **must be kept in sync with the site**.
+
+| Streak | Counts while | Milestones | End alert from |
+|---|---|---|---|
+| 15+ points | pts >= 15 | 3, 5, 8 | 4 |
+| Double-doubles | two of pts/reb/ast/stl/blk >= 10 | 3, 5, 8 | 3 |
+| 10+ assists | ast >= 10 | 3, 5, 10 | 3 |
+| 10+ rebounds | reb >= 10 | 3, 5, 8 | 4 |
+| Game Score 15+ | Game Score >= 15 | 3, 5, 8 | 4 |
+| Under 8 points (cold) | pts < 8 | 4, 6, 8 | 5 |
+| Team wins | team scored more | 4, 6, 8, 10 | 5 |
+| Team losses (cold) | team scored less | 4, 6, 8, 10 | 5 |
+
+- A record line (tying or beating the longest of that type, at least the first milestone) replaces the milestone
+  line for the same streak. Each (type, who) gets its strongest line only: record, then end, then milestone.
+  A player extending his own record only gets a line at a milestone or every 5 games after that, so one long run
+  isn't posted after every game.
+- Player streaks run across seasons. **Team streaks reset each season**, since teams are redrafted; a tie breaks
+  both teams' streaks. Playoff and regular-season games both count.
+- "Graded out" lines are skipped for that player (they neither extend nor break a streak) and never affect team
+  streaks. Hidden players are never named.
+
 
 ## Conversation, context and memory
 
