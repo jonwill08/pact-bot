@@ -9,6 +9,7 @@ import datetime as dt
 import re
 
 from .recap import game_score, short
+from .validate import is_out, validate_game
 
 LOOKBACK_DAYS = 7
 IMAGE_CAP = 24
@@ -193,7 +194,7 @@ def _score_line(sides: list[dict]) -> str:
 
 
 def _star(side: dict) -> str:
-    live = [p for p in side.get("players") or [] if not p.get("greyed") and p.get("note") != "Graded out" and p.get("p")]
+    live = [p for p in side.get("players") or [] if not is_out(p) and p.get("p")]
     if not live:
         return ""
     best = max(live, key=lambda p: game_score(p))
@@ -205,11 +206,11 @@ def _warnings(game: dict) -> list[str]:
     for sd in game.get("sides") or []:
         players = sd.get("players") or []
         try:
-            tot = sum(int(p.get("pts") or 0) for p in players)
+            tot = sum(int(p.get("pts") or 0) for p in players if not is_out(p))
             pts = int(sd.get("pts"))
         except (TypeError, ValueError):
             continue
-        if players and tot != pts:
+        if players and tot != pts and not any(is_out(p) for p in players):
             out.append(f"⚠️ {short(sd.get('team') or '?')} players add to {tot}, not {pts}")
         for p in players:
             if p.get("greyed"):
@@ -219,16 +220,19 @@ def _warnings(game: dict) -> list[str]:
     return out
 
 
-def approval_text(games: list[dict], flags: list[str] | None = None) -> str:
+def approval_text(games: list[dict], flags: list[str] | None = None, known_players: set[str] | None = None) -> str:
     """The one message the owner reacts to. Compact line per game. Never over 2,000 characters."""
     flags = list(flags or [])
 
     def render(stars: bool, warn_cap: int) -> str:
+        any_hard = False
         lines = [f"**{len(games)} game{'s' if len(games) != 1 else ''} to add**"]
         dates = {g.get("date") for g in games if g.get("date")}
         if len(dates) == 1:
             lines[0] += f" · {next(iter(dates))}"
         warns: list[str] = []
+        hards: list[str] = []
+        softs: list[str] = []
         for i, g in enumerate(games, 1):
             bits = ""
             if stars:
@@ -238,14 +242,22 @@ def approval_text(games: list[dict], flags: list[str] | None = None) -> str:
             when = f" ({g['date']})" if g.get("date") and len(dates) != 1 else ""
             lines.append(f"`{i}.` **{_score_line(g.get('sides') or [])}**{when}{bits}")
             warns += _warnings(g)
+            if known_players is not None:
+                hard, soft = validate_game(g, known_players)
+                tag = f"Game {i}" if len(games) > 1 else "Game"
+                hards += [f"⚠️ {tag} can't publish until fixed: {m}" for m in hard]
+                softs += [f"⚠️ {tag}: {m}" if len(games) > 1 else f"⚠️ {m}" for m in soft]
+        warns = hards + warns + softs
+        any_hard = bool(hards)
         if len(warns) > warn_cap:
             warns = warns[:warn_cap] + [f"⚠️ {len(warns) - warn_cap} more warnings"]
         lines += warns
         lines += [f"⚠️ {f}" for f in flags]
         if len(games) > 1:
-            lines.append("✅ publishes the rest · ❌ cancels · 1️⃣ drops game 1 (or reply `drop 2`)")
+            lines.append("✅ publishes the rest" + (" (refused until the ⚠️ games are fixed or dropped)" if any_hard else "")
+                         + " · ❌ cancels · 1️⃣ drops game 1 (or reply `drop 2`)")
         else:
-            lines.append("✅ publishes · ❌ cancels")
+            lines.append("✅ publishes" + (" (refused until fixed)" if any_hard else "") + " · ❌ cancels")
         return "\n".join(lines)
 
     text = render(True, 8)

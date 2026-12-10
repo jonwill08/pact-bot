@@ -598,7 +598,7 @@ class Agent:
             return True
         self.pending[message_id] = change
         await self.save_pending()
-        await self._edit_or_send(channel, message_id, approval_text(games, change["args"].get("flags")))
+        await self._edit_or_send(channel, message_id, approval_text(games, change["args"].get("flags"), known_players=set(self.league.all_players())))
         return True
 
     async def _checkmark_sources(self, sources: list) -> None:
@@ -768,7 +768,7 @@ class Agent:
             self.proposed = 0
             lines = ["Nothing new to add."] + [f"⚠️ {f}" for f in flags]
             return "\n".join(lines)[:2000]
-        text = approval_text(keep, flags)
+        text = approval_text(keep, flags, known_players=set(self.league.all_players()))
         mentions = discord.AllowedMentions.none()
         try:
             posted = await msg.reply(text[:2000], mention_author=False, allowed_mentions=mentions)
