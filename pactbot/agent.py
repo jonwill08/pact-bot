@@ -19,7 +19,7 @@ from .batch import (
 from . import channels
 from .validate import validate_game
 from .numbering import candidates, find as find_labeled
-from .data import League
+from .data import CAREER_STATS, League, is_all_seasons
 
 log = logging.getLogger("pactbot.agent")
 API_URL = "https://api.anthropic.com/v1/messages"
@@ -206,8 +206,14 @@ class Agent:
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "season": {"type": "string"}}, "required": ["label"]}},
         {"name": "games", "description": "List games (label, date, score) for a season, optionally for one team.",
          "input_schema": {"type": "object", "properties": {"season": {"type": "string"}, "team": {"type": "string"}}}},
-        {"name": "leaders", "description": "Stat leaders among qualified players. Stats: pts reb ast stl blk to fg tp ft ts gs gsp pie piep mpm drp.",
-         "input_schema": {"type": "object", "properties": {"stat": {"type": "string"}, "season": {"type": "string"}, "n": {"type": "integer"},
+        {"name": "leaders", "description": "Stat leaders among qualified players. Stats: pts reb ast stl blk to fg tp ft ts gs (Game Score) gsp pie piep mpm drp. "
+                                           "season: a season number (1, 2, 3...), or 'all' for the all-time (career) leaderboard across every season "
+                                           "('career' and 'all-time' also work). Career averages are weighted by games played. "
+                                           "The first line of the result says which seasons it covers and the games-played minimum to qualify; repeat that when you report the list. "
+                                           "For any all-time, career or 'every season' leaderboard question, use season 'all' and never add seasons up yourself.",
+         "input_schema": {"type": "object", "properties": {"stat": {"type": "string"},
+                                                           "season": {"type": "string", "description": "1, 2, 3... or 'all' for career/all-time. Default: current season."},
+                                                           "n": {"type": "integer"},
                                                            "playoffs": {"type": "boolean"}, "lowest": {"type": "boolean"}}, "required": ["stat"]}},
         {"name": "team", "description": "A team's record, standings place, roster, contracts and recent results.",
          "input_schema": {"type": "object", "properties": {"team": {"type": "string", "description": "e.g. 'Team Vee' or 'Vee'"}, "season": {"type": "string"}}, "required": ["team"]}},
@@ -247,6 +253,22 @@ class Agent:
         {"name": "weekly_digest", "description": "The weekly league digest for the last 7 days (Player of the Week, game of the week, standings with movement, game score leaders, records set, records within reach). Returns ready-to-post Discord text: when asked to post or show the digest, reply with exactly that text and nothing else.",
          "input_schema": {"type": "object", "properties": {}}},
     ]
+
+    def _career_leaders(self, st: str, po: bool, n: int, lowest) -> str:
+        L = self.league
+        if st not in CAREER_STATS:
+            return f"Unknown stat '{st}'. Stats: {' '.join(CAREER_STATS)}."
+        need = L.career_qualify(po)
+        rows = L.career_leaders(st, po, n, lowest)
+        ss = L.seasons()
+        span = f"S{ss[0]}" if len(ss) == 1 else f"S{ss[0]}-S{ss[-1]}"
+        phase = "playoffs" if po else "regular season"
+        head = (f"All-time (career) {st} leaders, {phase}, {span} combined, weighted by games played. "
+                f"Qualified: {need}+ {'playoff ' if po else ''}games.")
+        body = "\n".join(
+            f"{i+1}. {r['player']} ({r['team']}) {st}={r[st]} in {r['gp']} games "
+            f"({', '.join('S' + x for x in r['seasons'])})" for i, r in enumerate(rows))
+        return head + "\n" + (body or "No qualified players.")
 
     def _season(self, s: str | None) -> str:
         s = (s or "").strip().lower().replace("season", "").strip()
@@ -323,8 +345,11 @@ class Agent:
             rows = [g for g in L.games(s) if not t or t in (g["sides"][0]["team"], g["sides"][1]["team"])]
             return "\n".join(f"{g.get('label')} {g.get('date', '')}: {g['sides'][0]['team']} {g['sides'][0]['pts']}-{g['sides'][1]['pts']} {g['sides'][1]['team']}" for g in rows) or "No games."
         if name == "leaders":
-            s, st = self._season(a.get("season")), a.get("stat", "pts")
+            st = a.get("stat", "pts")
             po = bool(a.get("playoffs"))
+            if is_all_seasons(a.get("season")):
+                return self._career_leaders(st, po, int(a.get("n") or 10), a.get("lowest"))
+            s = self._season(a.get("season"))
             pool = [p for p in L.season(s).get("po_players" if po else "players", [])
                     if p["gp"] >= L.qualify(s, po) and p.get(st) is not None and not self._hide(p["player"])]
             low = st in ("to", "mpm") if a.get("lowest") is None else bool(a.get("lowest"))

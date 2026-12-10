@@ -130,6 +130,14 @@ Extra environment variables:
 
 Say "media mode" or "roast" in the question for the roast voice.
 
+**All-time (career) leaders.** The bot's `leaders` tool takes `season: "all"` (also "career" or "all-time") and
+returns a leaderboard across every season in `league.json` (S1, S2, S3, ...). It adds up the per-game box
+scores in each season, so averages are weighted by games played, not an average of season averages.
+Regular season and playoffs stay separate (`playoffs: true`), the same as single-season leaders.
+The career minimum is the site's `qualifyAll` rule: half the average team schedule, added up over all seasons,
+rounded up (S1 9.2 + S2 10.57 + S3 7.75 = 27.5 team games, so 14+ games right now). Playoff career lists use 2+.
+Hidden players are left out. Graded-out lines count as games with zero stats, as in the site's season averages.
+
 ## Conversation and site updates (v2)
 
 Mentions and replies go to a Claude agent (`pactbot/agent.py`) with tools for player game logs, box scores,
