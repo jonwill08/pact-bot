@@ -838,6 +838,11 @@ class Agent:
             note += (" Read every image. add_game once per game. Silently ignore anything that isn't a 2K box score (memes, gifs, chat or site screenshots) — don't flag or mention those. "
                      "flag_shot only for a box score you can't read or a duplicate. If none of the images are box scores, just answer the question. One approval covers the whole batch.]")
         who = self.ids.label(msg.author) + (" [admin]" if admin else "")
+        from zoneinfo import ZoneInfo
+        chain = await channels.reply_chain(msg, self.client.user, ZoneInfo("America/New_York"), self.ids.label)
+        if chain:
+            note = ("\n[This message is a reply. The thread it's replying to, oldest first:\n" + "\n".join(chain) +
+                    "\nRead their message in light of that thread.]" + note)
         content: list[dict] = [{"type": "text", "text": f"{who}: {question}{note}"}]
         content += [{"type": "image", "source": {"type": "url", "url": u}} for u in imgs]
         messages = history + [{"role": "user", "content": content}]

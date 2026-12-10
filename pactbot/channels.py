@@ -60,7 +60,13 @@ def line(m: discord.Message, me: discord.ClientUser | None, tz, lab=None) -> str
     if gifs and not text:
         extra.append("[gif]")
     if m.reference and isinstance(m.reference.resolved, discord.Message):
-        extra.insert(0, f"(replying to {lab(m.reference.resolved.author)})")
+        r = m.reference.resolved
+        rt = re.sub(r"\s+", " ", r.content or "").strip()
+        rt = (rt[:80] + "…") if len(rt) > 80 else (rt or "[image]" if r.attachments else rt)
+        rwho = "PactBot (you)" if me is not None and r.author == me else lab(r.author)
+        extra.insert(0, f"(replying to {rwho} [{r.id}]: \"{rt}\")")
+    elif m.reference and m.reference.message_id:
+        extra.insert(0, f"(replying to message {m.reference.message_id})")
     if any(str(r.emoji) in ("✅", "✔️", "☑️") for r in m.reactions):
         extra.append("[✅]")
     when = m.created_at.astimezone(tz).strftime("%b %d %I:%M%p").replace(" 0", " ")
@@ -160,3 +166,29 @@ async def view_images(msg: discord.Message, args: dict, left: int) -> tuple[list
             blocks.append({"type": "text", "text": "Image limit for this question reached."})
             break
     return blocks or [{"type": "text", "text": "No images found."}], used
+
+
+async def reply_chain(msg: discord.Message, me, tz, lab=None, depth: int = 8) -> list[str]:
+    """The messages this one replies to, walking up the chain (oldest first), one line each."""
+    out: list[str] = []
+    cur = msg
+    seen = set()
+    for _ in range(depth):
+        ref = cur.reference
+        if ref is None or not ref.message_id or ref.message_id in seen:
+            break
+        seen.add(ref.message_id)
+        parent = ref.resolved if isinstance(ref.resolved, discord.Message) else None
+        if parent is None:
+            try:
+                ch = msg.channel if (ref.channel_id in (None, msg.channel.id)) else msg.guild.get_channel(ref.channel_id)
+                parent = await ch.fetch_message(ref.message_id) if ch else None
+            except discord.HTTPException:
+                parent = None
+        if parent is None:
+            out.append(f"[{ref.message_id}] (a message I can't open)")
+            break
+        out.append(line(parent, me, tz, lab))
+        cur = parent
+    out.reverse()
+    return out

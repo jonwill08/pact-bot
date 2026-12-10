@@ -11,9 +11,16 @@ from datetime import date
 import discord
 import httpx
 
+from . import channels
 from .data import League
 
 log = logging.getLogger("pactbot.ask")
+try:
+    from zoneinfo import ZoneInfo
+    TZ = ZoneInfo("America/New_York")
+except Exception:  # pragma: no cover
+    import datetime as _dt
+    TZ = _dt.timezone(_dt.timedelta(hours=-5))
 API_URL = "https://api.anthropic.com/v1/messages"
 
 COLS = ["gp", "w", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ts", "gs", "gsp", "pie", "mpm", "grd"]
@@ -132,13 +139,7 @@ class Asker:
             async for m in msg.channel.history(limit=self.context_msgs, before=msg):
                 if (msg.created_at - m.created_at).total_seconds() > 12 * 3600 and len(lines) >= 3:
                     break
-                who = "PactBot (you)" if m.author == self.client.user else self.agent.ids.label(m.author)
-                text = (self._clean(m) if self._to_me(m) else m.content).strip()
-                n = sum(1 for x in m.attachments if (x.content_type or "").startswith("image/"))
-                if n:
-                    text += f" [{n} image(s)]"
-                if text:
-                    lines.append(f"{m.created_at:%b %d %H:%M} {who}: {text[:600]}")
+                lines.append(channels.line(m, self.client.user, TZ, self.agent.ids.label))
         except discord.HTTPException:
             return []
         if not lines:
