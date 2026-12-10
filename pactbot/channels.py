@@ -41,12 +41,14 @@ def max_days() -> int:
     return int(os.environ.get("READ_MAX_DAYS", "30") or 30)
 
 
-def line(m: discord.Message, me: discord.ClientUser | None, tz) -> str:
-    """One compact transcript line: [id] Dec 09 9:14PM name: text [2 images] [✅]"""
-    who = "PactBot (you)" if me is not None and m.author == me else m.author.display_name
+def line(m: discord.Message, me: discord.ClientUser | None, tz, lab=None) -> str:
+    """One compact transcript line: [id] Dec 09 9:14PM Name [gamertag]: text [2 images] [✅]"""
+    lab = lab or (lambda u: u.display_name)
+    who = "PactBot (you)" if me is not None and m.author == me else lab(m.author)
     text = m.content or ""
     for u in m.mentions:
-        text = text.replace(f"<@{u.id}>", f"@{u.display_name}").replace(f"<@!{u.id}>", f"@{u.display_name}")
+        tag = "@PactBot" if me is not None and u == me else f"@{lab(u)}"
+        text = text.replace(f"<@{u.id}>", tag).replace(f"<@!{u.id}>", tag)
     text = re.sub(r"\s+", " ", text).strip()
     if len(text) > 500:
         text = text[:500] + "…"
@@ -58,7 +60,7 @@ def line(m: discord.Message, me: discord.ClientUser | None, tz) -> str:
     if gifs and not text:
         extra.append("[gif]")
     if m.reference and isinstance(m.reference.resolved, discord.Message):
-        extra.insert(0, f"(replying to {m.reference.resolved.author.display_name})")
+        extra.insert(0, f"(replying to {lab(m.reference.resolved.author)})")
     if any(str(r.emoji) in ("✅", "✔️", "☑️") for r in m.reactions):
         extra.append("[✅]")
     when = m.created_at.astimezone(tz).strftime("%b %d %I:%M%p").replace(" 0", " ")
@@ -83,7 +85,7 @@ async def find_channel(msg: discord.Message, name: str):
     return None
 
 
-async def read_channel(msg: discord.Message, me, args: dict, left: int, tz) -> tuple[str, int]:
+async def read_channel(msg: discord.Message, me, args: dict, left: int, tz, lab=None) -> tuple[str, int]:
     """Returns (transcript text for the model, messages used)."""
     if left <= 0:
         return "Read budget for this question is used up. Answer with what you have.", 0
@@ -119,7 +121,7 @@ async def read_channel(msg: discord.Message, me, args: dict, left: int, tz) -> t
         return (f"#{ch.name}: nothing older " + ("within the " + str(max_days()) + "-day limit." if hit_age else "than that.")), 0
     rows.reverse()  # oldest first
     out = [f"#{ch.name}: {len(rows)} messages, oldest first."]
-    out += [line(m, me, tz) for m in rows]
+    out += [line(m, me, tz, lab) for m in rows]
     if hit_age:
         out.append(f"(Reached the {max_days()}-day limit.)")
     elif len(rows) >= limit:

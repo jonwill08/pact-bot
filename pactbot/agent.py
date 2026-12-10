@@ -38,6 +38,11 @@ Facts
 - Outside the league (the real NBA, 2K itself, general chat) talk from what you know, but don't present real-world stats as current.
 {hidden_rule}- The data beats the chat: older messages (yours too) can be out of date.
 
+Who's who
+- Messages are labeled with the speaker's Discord name and their gamertag in brackets, like "Jonny Boy [omgimsobricked]". Stats, records and teams are by gamertag, so connect the two: when Mr. 2ndHalf talks trash, you know it's EmanDaGawd2140 and can pull his numbers. "[gamertag unknown]" means nobody has told you yet; if it matters, ask.
+- When an admin tells you who someone is, or someone tells you their own gamertag, call link_gamertag. Don't link people on a hunch.
+- WHO'S WHO below lists the Discord names and nicknames known for each gamertag.
+
 Context
 - You see the last few messages in this channel. When you need more (what someone said earlier, an argument you're being pulled into, "catch up on…", another channel like the transactions channel), call read_channel and keep paging back with `before` until you have enough, then stop. Don't read more than the question needs. Call view_images only when you actually need to see a screenshot from those messages.
 
@@ -54,6 +59,9 @@ Who can change the site
 - You can't edit transactions, contracts, awards or the site design yet; omgimsobricked handles those.
 
 Today is {today}. Current season: {season}. Qualified this season: {qual}+ games.
+
+WHO'S WHO (gamertag = Discord names / nicknames)
+{whos_who}
 
 MEMORY
 {memory}
@@ -100,7 +108,9 @@ class Agent:
         self.queued: list[dict] = []
         self.flags: list[str] = []
         from .memory import Memory
+        from .identity import Identity
         self.memory = Memory(self)
+        self.ids = Identity(self, league)
 
     # ---------------- context ----------------
     def hidden(self) -> dict:
@@ -135,7 +145,7 @@ class Agent:
                 "and end with their label in bold capitals.\n") if hid else ""
         return PROMPT.format(hidden_rule=rule, good=GOOD, today=date.today().isoformat(), season=self.league.current,
                              qual=self.league.qualify(), notes=self.notes or "(notes unavailable)",
-                             memory=self.memory.render(), snapshot=self.snapshot())
+                             memory=self.memory.render(), whos_who=self.ids.directory(), snapshot=self.snapshot())
 
     # ---------------- tools ----------------
     ADMIN_TOOLS = ("add_game", "grade_out", "set_game_date", "flag_shot")
@@ -149,6 +159,12 @@ class Agent:
          "input_schema": {"type": "object", "properties": {
              "message_ids": {"type": "array", "items": {"type": "string"}, "description": "Up to 6 message ids."},
              "channel": {"type": "string", "description": "Channel name; empty for this channel."}}, "required": ["message_ids"]}},
+        {"name": "link_gamertag", "description": "Save which league gamertag a Discord person is, so their messages are labeled with it from now on. Use when an admin tells you, or when someone tells you their own gamertag.",
+         "input_schema": {"type": "object", "properties": {
+             "discord": {"type": "string", "description": "Their Discord name or nickname as shown in the chat (an @mention works)."},
+             "gamertag": {"type": "string"}}, "required": ["discord", "gamertag"]}},
+        {"name": "unlink_gamertag", "description": "Remove a saved Discord-to-gamertag link that's wrong.",
+         "input_schema": {"type": "object", "properties": {"discord": {"type": "string"}}, "required": ["discord"]}},
         {"name": "remember", "description": "Save a short note to your long-term memory (see the Memory rules).",
          "input_schema": {"type": "object", "properties": {
              "note": {"type": "string", "description": "One short sentence, saying who it came from."},
@@ -635,6 +651,30 @@ class Agent:
             log.exception("apply failed")
             await channel.send(f"Couldn't publish ({type(e).__name__}). Nothing changed.")
 
+    async def find_person(self, msg: discord.Message, name: str):
+        """The Discord account behind a name: an @mention in the message, then recent authors here, then the member cache."""
+        from .identity import names_of, norm
+        name = re.sub(r"\[.*?\]", "", name or "")  # drop "[gamertag unknown]" / "[tag]" labels
+        key = norm(name.strip().lstrip("@"))
+        people = [u for u in msg.mentions if u != self.client.user]
+        for u in people:
+            if not key or key in [norm(x) for x in names_of(u)]:
+                return u
+        if len(people) == 1 and key and any(key in norm(x) or norm(x) in key for x in names_of(people[0])):
+            return people[0]
+        if not key:
+            return None
+        try:
+            async for m in msg.channel.history(limit=300):
+                if key in [norm(x) for x in names_of(m.author)]:
+                    return m.author
+        except discord.HTTPException:
+            pass
+        for mem in getattr(msg.guild, "members", []) or []:
+            if key in [norm(x) for x in names_of(mem)]:
+                return mem
+        return None
+
     # ---------------- screenshots ----------------
     async def collect_images(self, msg: discord.Message, question: str, limit: int = IMAGE_CAP, sweep_ok: bool = True) -> list[str]:
         """Every unchecked box-score image from the last 7 days, plus this message and the one it replies to.
@@ -782,6 +822,7 @@ class Agent:
             self.notes_at = time.time()
         self.league.maybe_refresh()
         await self.memory.load()
+        await self.ids.load()
         imgs = await self.collect_images(msg, question, sweep_ok=admin)
         if not admin:
             imgs = imgs[:4]
@@ -796,7 +837,7 @@ class Agent:
                 note += f" {more} more unchecked images are still in the channel; they are picked up on the next @ after these are approved."
             note += (" Read every image. add_game once per game. Silently ignore anything that isn't a 2K box score (memes, gifs, chat or site screenshots) — don't flag or mention those. "
                      "flag_shot only for a box score you can't read or a duplicate. If none of the images are box scores, just answer the question. One approval covers the whole batch.]")
-        who = f"{msg.author.name} [admin]" if admin else f"{msg.author.name} (display name {msg.author.display_name})"
+        who = self.ids.label(msg.author) + (" [admin]" if admin else "")
         content: list[dict] = [{"type": "text", "text": f"{who}: {question}{note}"}]
         content += [{"type": "image", "source": {"type": "url", "url": u}} for u in imgs]
         messages = history + [{"role": "user", "content": content}]
@@ -825,13 +866,23 @@ class Agent:
                     try:
                         inp = u.get("input") or {}
                         if u["name"] == "read_channel":
-                            out, used = await channels.read_channel(msg, self.client.user, inp, read_left, tz)
+                            out, used = await channels.read_channel(msg, self.client.user, inp, read_left, tz, self.ids.label)
                             read_left -= used
                         elif u["name"] == "view_images":
                             blocks_out, used = await channels.view_images(msg, inp, imgs_left)
                             imgs_left -= used
                             results.append({"type": "tool_result", "tool_use_id": u["id"], "content": blocks_out})
                             continue
+                        elif u["name"] in ("link_gamertag", "unlink_gamertag"):
+                            target = await self.find_person(msg, str(inp.get("discord", "")))
+                            if not admin and target is not None and target.id != msg.author.id:
+                                out = "Only cutcarter or omgimsobricked can link other people."
+                            elif not admin and target is None:
+                                out = "Couldn't find that person here."
+                            elif u["name"] == "link_gamertag":
+                                out = await self.ids.link(target, str(inp.get("discord", "")), str(inp.get("gamertag", "")))
+                            else:
+                                out = await self.ids.unlink(target, str(inp.get("discord", "")))
                         elif u["name"] == "remember":
                             rid = inp.get("replaces")
                             out = await self.memory.remember(inp.get("note", ""), msg.author.name, today_et(),

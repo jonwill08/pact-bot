@@ -45,5 +45,5 @@ def test_which_channels_it_may_read():
 
 def test_prompt_formats_with_memory():
     from pactbot.agent import PROMPT
-    out = PROMPT.format(hidden_rule="", good="✅", today="2026-12-10", season="3", qual=5, notes="n", memory="#1 x", snapshot="s")
-    assert "MEMORY\n#1 x" in out and "[admin]" in out and "read_channel" in out
+    out = PROMPT.format(hidden_rule="", good="✅", today="2026-12-10", season="3", qual=5, notes="n", memory="#1 x", whos_who="jolo117 = Big Jo", snapshot="s")
+    assert "MEMORY\n#1 x" in out and "jolo117 = Big Jo" in out and "[admin]" in out and "read_channel" in out

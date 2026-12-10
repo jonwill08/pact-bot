@@ -132,7 +132,7 @@ class Asker:
             async for m in msg.channel.history(limit=self.context_msgs, before=msg):
                 if (msg.created_at - m.created_at).total_seconds() > 12 * 3600 and len(lines) >= 3:
                     break
-                who = "PactBot (you)" if m.author == self.client.user else m.author.display_name
+                who = "PactBot (you)" if m.author == self.client.user else self.agent.ids.label(m.author)
                 text = (self._clean(m) if self._to_me(m) else m.content).strip()
                 n = sum(1 for x in m.attachments if (x.content_type or "").startswith("image/"))
                 if n:
@@ -152,8 +152,8 @@ class Asker:
     def _clean(self, msg: discord.Message) -> str:
         text = msg.content
         for u in msg.mentions:
-            text = text.replace(f"<@{u.id}>", "" if u == self.client.user else f"@{u.display_name}")
-            text = text.replace(f"<@!{u.id}>", "" if u == self.client.user else f"@{u.display_name}")
+            tag = "" if u == self.client.user else f"@{self.agent.ids.label(u)}"
+            text = text.replace(f"<@{u.id}>", tag).replace(f"<@!{u.id}>", tag)
         return text.strip()
 
     def _to_me(self, msg: discord.Message) -> bool:
@@ -191,6 +191,7 @@ class Asker:
             return
         self.per_user[msg.author.id] = used + 1
         self.count += 1
+        await self.agent.ids.load()
         messages = await self._history(msg) + [{"role": "user", "content": f"{msg.author.display_name}: {question}"}]
         try:
             await msg.channel.typing()
