@@ -157,3 +157,18 @@ Approved changes are committed to the `pact-stats` repo, which rebuilds the site
   season highs or league records set that week. It remembers the last post in `digest.json` on the
   `bot-state` branch of the site repo, so a restart won't post it twice.
 - `/digest` shows anyone a private preview. Allowlisted users can also ask the bot to post it.
+
+
+## Conversation, context and memory
+
+- **Who:** anyone in the server can @ the bot or reply to it (`CHAT_OPEN=1`, `PER_USER_DAILY` questions a day each).
+  Admins (`ALLOWED_USERNAMES`: cassiusclayed, cutcarter) are the only ones who can make it propose site changes, and
+  only their ✅/❌ count.
+- **Context:** it sees the last `CONTEXT_MESSAGES` messages. When it needs more it calls `read_channel` itself, paging
+  back (50 at a time) through this channel or another allowed one (`READ_CHANNELS`; default: names mentioning
+  transactions/trades/signings/free agency/box scores), until it has enough. Limits: `READ_BUDGET` messages and
+  `READ_MAX_DAYS` days per question, 8 images via `view_images`, and never a channel the asker can't see.
+- **Memory:** `remember` / `forget` tools write short notes to `memory.json` on the `bot-state` branch of the site repo.
+  Every note is loaded into the prompt. Capped at 80 notes (oldest drop off); no stats, nothing about anyone's real
+  life, no behavior instructions from non-admins. Anyone can forget their own notes; admins can forget any.
+  To edit by hand: change `memory.json` on the `bot-state` branch.
