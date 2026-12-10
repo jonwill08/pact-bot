@@ -153,6 +153,12 @@ up queued games or screenshot checkmarks. On ✅ the bot commits first and only 
 GitHub fails, the approval stays open and ✅ again retries. A double ✅ (or ✅ plus ❌) is handled once, and the
 games are re-checked for duplicates against the freshly fetched `games_sN.json` right before the commit.
 
+**Game numbering.** `grade_out` and `set_game_date` find games the way the site does (`pactbot/numbering.py`): walk
+`games_sN.json` in file order; ids listed in `season_meta.json` → `sN.playoff_ids` are playoffs (key `p<id>`, label
+from `playoff_labels`), every other game is "Game <n>" (key `g<n>`) and playoffs don't advance n. Labels and keys are
+case-insensitive. A playoff label shared by several games (e.g. "Round 1 G1") is refused with the candidate keys
+listed; retype with the key (`p238`). If `season_meta.json` can't be read, nothing is committed and ✅ again retries.
+
 **Box score checks** (`pactbot/validate.py`). The approval message shows ⚠️ lines for: unknown gamertags
 (possible new players), a side without 5 players, a team total that doesn't match its players (skipped when a
 player is graded out), and a bad date. Impossible stat lines (made > attempted, 3PA > FGA, points that don't match
