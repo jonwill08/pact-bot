@@ -21,6 +21,37 @@ _KEYCAPS.update({f"{n}\u20e3": n for n in range(1, 10)})
 _KEYCAPS["🔟"] = 10
 
 
+# Only sweep the channel for screenshots when someone is actually asking to add/read games.
+BOX_INTENT = re.compile(
+    r"\bbox[\s-]?scores?\b|\bscreen ?shots?\b|\bscreenies\b"
+    r"|\b(add|upload|log|enter|read|record|put|post|update|input)\b[^.?!]{0,40}\b(games?|scores?|stats|results?|boxes|pics?|photos?|images?)\b",
+    re.I)
+
+
+def is_box_request(question: str) -> bool:
+    return bool(BOX_INTENT.search(question or ""))
+
+
+def is_box_channel(name: str, allowed: str = "") -> bool:
+    """Channels the bot may sweep for screenshots: BOX_SCORE_CHANNELS (names or ids, comma-separated),
+    or by default any channel with "box" or "score" in its name (e.g. #pebl-box-scores)."""
+    name = (name or "").lower()
+    ids = [x.strip().lower().lstrip("#") for x in (allowed or "").split(",") if x.strip()]
+    if ids:
+        return name in ids
+    return "box" in name or "score" in name
+
+
+def usable_image(content_type: str, width: int | None, height: int | None) -> bool:
+    """A real screenshot, not a GIF, sticker or emoji-sized image."""
+    ct = (content_type or "").lower()
+    if not ct.startswith("image/") or ct == "image/gif":
+        return False
+    if width and height and (min(width, height) < 300 or max(width, height) < 600):
+        return False
+    return True
+
+
 class Shot:
     """One channel message that might hold box-score images. `created` is timezone-aware."""
 

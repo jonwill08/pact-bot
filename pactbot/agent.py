@@ -13,7 +13,7 @@ import discord
 import httpx
 
 from .batch import (
-    IMAGE_CAP, LOOKBACK_DAYS, Shot, approval_text, canon_team, dedupe_games, resolve_team, drop_index, select_shots, summary_text,
+    IMAGE_CAP, LOOKBACK_DAYS, Shot, approval_text, canon_team, dedupe_games, resolve_team, is_box_channel, is_box_request, usable_image, drop_index, select_shots, summary_text,
 )
 from .data import League
 
@@ -35,7 +35,7 @@ Rules:
 
 Updating the site:
 - You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts ONE approval for every add_game you call this turn, then a commissioner or the site owner reacts {good}. Don't claim the site is updated. Notes on a game are one short sentence, only when something is wrong. Any other text you write that turn is dropped once the approval is posted.
-- One @mention already attaches every unchecked box-score screenshot from the channel in the last 7 days (no checkmark yet), oldest first, including several images on one message. They do not @ you per photo. Read every image. Call add_game once per game. Call flag_shot for a shot you can't read or that isn't a box score. Do not skip a game just because it was posted earlier. Identify the team by its players (crew names on the screenshot are unreliable). Use a date they typed in the message for every game that doesn't show its own. If they gave no date, leave date empty.
+- When they ask you to add or read games in the box-score channel, the message already carries every unchecked screenshot from that channel in the last 7 days (no checkmark yet), oldest first, including several images on one message. They do not @ you per photo. Read every image. Call add_game once per game. Ignore images that aren't 2K box scores without mentioning them; call flag_shot only for a box score you can't read or a duplicate. Do not skip a game just because it was posted earlier. Identify the team by its players (crew names on the screenshot are unreliable). Use a date they typed in the message for every game that doesn't show its own. If they gave no date, leave date empty.
 - Skip a screenshot that is an exact duplicate of another game you already called add_game for. The bot also drops games already on the site (same two teams and same score).
 - Other edits (transactions, contracts, awards, site design) still go through omgimsobricked's Claude chat; say so if asked.
 
@@ -136,7 +136,7 @@ class Agent:
          "input_schema": {"type": "object", "properties": {"topic": {"type": "string", "enum": ["transactions", "contract_rules", "season2_reviews", "season3_previews", "media_day", "awards", "standings", "contracts"]},
                                                            "filter": {"type": "string", "description": "Optional team or player name to narrow results"},
                                                            "season": {"type": "string"}}, "required": ["topic"]}},
-        {"name": "flag_shot", "description": "A screenshot in this batch that is not a readable new box score (unreadable, not a box score, or a duplicate of another shot you already added). Does not block the other games.",
+        {"name": "flag_shot", "description": "A 2K box score in this batch that you can't read, or a duplicate of another shot you already added. Never use it for images that aren't box scores (memes, gifs, chat or site screenshots): ignore those silently. Does not block the other games.",
          "input_schema": {"type": "object", "properties": {"reason": {"type": "string", "description": "One short sentence."}}, "required": ["reason"]}},
         {"name": "add_game", "description": "Queue one game for the single batch approval posted at the end of this turn. Call once per box score. Needs approval before it goes live.",
          "input_schema": {"type": "object", "properties": {
@@ -610,7 +610,7 @@ class Agent:
         self.sources = []
 
         def imgs(m: discord.Message) -> list[str]:
-            return [a.url for a in m.attachments if (a.content_type or "").startswith("image/")]
+            return [a.url for a in m.attachments if usable_image(a.content_type, a.width, a.height)]
 
         def checked(m: discord.Message) -> bool:
             return any(str(r.emoji) in (GOOD, "✔️", "☑️") for r in m.reactions)
@@ -628,13 +628,21 @@ class Agent:
         ref = msg.reference.resolved if msg.reference else None
         if isinstance(ref, discord.Message):
             add(ref)
-        try:
-            async for m in msg.channel.history(limit=400, before=msg):
-                if (msg.created_at - m.created_at).total_seconds() > LOOKBACK_DAYS * 86400:
-                    break
-                add(m)
-        except discord.HTTPException:
-            pass
+        # Sweep older messages only when they asked to add/read games, and only in a box-score channel.
+        # Anywhere else, just the images on their message (or the one they replied to).
+        chan_name = getattr(msg.channel, "name", "") or ""
+        chan_ok = is_box_channel(chan_name, os.environ.get("BOX_SCORE_CHANNELS", "")) or \
+            str(msg.channel.id) in os.environ.get("BOX_SCORE_CHANNELS", "")
+        sweep = is_box_request(question) and chan_ok
+        self.sweep_skipped = is_box_request(question) and not chan_ok
+        if sweep:
+            try:
+                async for m in msg.channel.history(limit=400, before=msg):
+                    if (msg.created_at - m.created_at).total_seconds() > LOOKBACK_DAYS * 86400:
+                        break
+                    add(m)
+            except discord.HTTPException:
+                pass
         chosen, leftover = select_shots([s for _, s in rows], msg.created_at, limit=limit)
         by_id = {m.id: m for m, _ in rows}
         out: list[str] = []
@@ -659,7 +667,9 @@ class Agent:
 
     async def flush_batch(self, msg: discord.Message) -> str:
         """One approval for every add_game queued this turn. A reply string when nothing needs approval."""
-        queued, model_flags = self.queued, list(self.flags)
+        queued = self.queued
+        # Images that simply aren't box scores are noise, not warnings.
+        model_flags = [f for f in self.flags if not re.search(r"not (a|an)\b.{0,12}box[\s-]?score", f, re.I)]
         self.queued, self.flags = [], []
         if not queued and not model_flags:
             return ""
@@ -732,11 +742,14 @@ class Agent:
         more = getattr(self, "more_images", 0)
         self.more_images = 0
         note = ""
+        if getattr(self, "sweep_skipped", False) and not imgs:
+            note = " [They asked about box scores outside the box-score channel, so no older screenshots were gathered. If they want games added, tell them to @ you in the box-score channel or attach the screenshots to this message.]"
         if imgs:
-            note = f" [{len(imgs)} unchecked box-score screenshot(s) from the last {LOOKBACK_DAYS} days, oldest first."
+            note = f" [{len(imgs)} unchecked screenshot(s), oldest first."
             if more:
                 note += f" {more} more unchecked images are still in the channel; they are picked up on the next @ after these are approved."
-            note += " Read every image. add_game once per game. flag_shot if you can't read one. One approval covers the whole batch.]"
+            note += (" Read every image. add_game once per game. Silently ignore anything that isn't a 2K box score (memes, gifs, chat or site screenshots) — don't flag or mention those. "
+                     "flag_shot only for a box score you can't read or a duplicate. If none of the images are box scores, just answer the question. One approval covers the whole batch.]")
         content: list[dict] = [{"type": "text", "text": f"{msg.author.name}: {question}{note}"}]
         content += [{"type": "image", "source": {"type": "url", "url": u}} for u in imgs]
         messages = history + [{"role": "user", "content": content}]
