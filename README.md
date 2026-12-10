@@ -140,6 +140,18 @@ It can also **propose** site changes: `add_game` (from attached box score screen
 `set_game_date`. The bot posts the parsed change and waits for an allowed user to react ✅ (❌ cancels).
 Approved changes are committed to the `pact-stats` repo, which rebuilds the site.
 
+**Approval safety.** Each question gets its own per-turn state (`Turn`), so two people asking at once can't mix
+up queued games or screenshot checkmarks. On ✅ the bot commits first and only then removes the approval: if
+GitHub fails, the approval stays open and ✅ again retries. A double ✅ (or ✅ plus ❌) is handled once, and the
+games are re-checked for duplicates against the freshly fetched `games_sN.json` right before the commit.
+
+**Box score checks** (`pactbot/validate.py`). The approval message shows ⚠️ lines for: unknown gamertags
+(possible new players), a side without 5 players, a team total that doesn't match its players (skipped when a
+player is graded out), and a bad date. Impossible stat lines (made > attempted, 3PA > FGA, points that don't match
+the shooting, unreadable numbers, not two sides) are hard failures: ✅ refuses to commit them, the approval stays
+open, and the game can be dropped with its number emoji. Set `PACT_S3_FIXTURE=<path to games_s3.json>` to run the
+real-data check in `tests/test_validate_s3.py`.
+
 | Variable | What it is |
 |---|---|
 | `ANTHROPIC_MODEL` | Default `claude-sonnet-5-5` |
