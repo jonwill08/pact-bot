@@ -108,6 +108,7 @@ class ApplyResult:
     recap: str = ""
     skipped: list = field(default_factory=list)  # incoming games not added (already on the site, duplicates)
     committed: bool = False                      # True only when a commit to GitHub happened
+    before: list = field(default_factory=list)   # the current season's games as fetched, before this publish added any
 
     def __str__(self) -> str:
         return self.message
@@ -548,6 +549,7 @@ class Agent:
             incoming = [a] if kind == "add_game" else list(a.get("games") or [])
             next_id = max(g["id"] for g in games) + 1 if games else 1
             incoming, res.skipped = dedupe_games(incoming, games, known)
+            res.before = list(games)
             blocked = []
             for one in incoming:
                 hard, _ = validate_game(one, None)
@@ -678,6 +680,16 @@ class Agent:
         finally:
             self._claimed.discard(mid)
 
+    async def _streak_alert(self, channel, done: ApplyResult) -> None:
+        """One extra message when a notable streak moves. Failures are only logged."""
+        try:
+            from .streaks import streak_alerts
+            text = streak_alerts(self.league.raw or {}, done.games, done.before)
+            if text:
+                await channel.send(text[:2000], allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            log.exception("streak alert failed")
+
     async def _decide(self, mid: int, emoji: str, user, channel) -> None:
         none = discord.AllowedMentions.none()
         change = self.pending.get(mid)
@@ -724,6 +736,8 @@ class Agent:
                 note = publish_note(self.league.raw or {}, done.game) if change["kind"] == "add_game" and done.game else ""
                 recap_line = done.recap if change["kind"] == "add_game" else ""
                 await channel.send(published_message(done.message, recap_line, note), allowed_mentions=none)
+            if change["kind"] in ("add_game", "add_games"):
+                await self._streak_alert(channel, done)
             await self._checkmark_sources(change.get("sources", []))
         except Exception as e:
             log.exception("published, but the follow-up failed")
