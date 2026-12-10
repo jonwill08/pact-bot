@@ -18,6 +18,7 @@ from .batch import (
 )
 from . import channels
 from .validate import validate_game
+from .numbering import candidates, find as find_labeled
 from .data import League
 
 log = logging.getLogger("pactbot.agent")
@@ -109,6 +110,7 @@ class ApplyResult:
     skipped: list = field(default_factory=list)  # incoming games not added (already on the site, duplicates)
     committed: bool = False                      # True only when a commit to GitHub happened
     before: list = field(default_factory=list)   # the current season's games as fetched, before this publish added any
+    keep_pending: bool = False                   # nothing changed, but keep the approval open so a re-react retries
 
     def __str__(self) -> str:
         return self.message
@@ -231,9 +233,9 @@ class Agent:
                  "required": ["team", "pts", "players"]}},
              "notes": {"type": "string", "description": "ONE short sentence, only if something is actually wrong or uncertain (possible duplicate, unreadable stat, unsure which team). Leave it out when everything checks. Totals and greyed-out players are flagged automatically."}},
              "required": ["date", "sides"]}},
-        {"name": "grade_out", "description": "Propose zeroing a player who was greyed out in a game (stats to 0, grade F; team score unchanged). Needs approval.",
+        {"name": "grade_out", "description": "Propose zeroing a player who was greyed out in a game (stats to 0, grade F; team score unchanged). Needs approval. label is the site's label: 'Game 12', a playoff label like 'Final G2', or the key like 'p238' when a label is ambiguous.",
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "player": {"type": "string"}}, "required": ["label", "player"]}},
-        {"name": "set_game_date", "description": "Propose changing a game's date. Needs approval.",
+        {"name": "set_game_date", "description": "Propose changing a game's date. Needs approval. label is the site's label: 'Game 12', a playoff label like 'Final G2', or the key like 'p238' when a label is ambiguous.",
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "date": {"type": "string"}}, "required": ["label", "date"]}},
         {"name": "records_watch", "description": "Read-only record book. Single-game records and near misses, single-season records and who is chasing them (gap, pace, games left, reachable or not). Use for any record question. A named player is included even if he is outside the usual gap. Set closest to widen the gap (top 5 closest).",
          "input_schema": {"type": "object", "properties": {
@@ -539,11 +541,6 @@ class Agent:
         cur = await self._gh("GET", path)
         games = json.loads(base64.b64decode(cur["content"]))
         kind, a = change["kind"], change["args"]
-        labels = {}
-        n = 0
-        for g in games:  # regular-season labels as the site numbers them
-            n += 1
-            labels[f"game {n}"] = g
         if kind in ("add_game", "add_games"):
             known = {sd["team"] for g in games for sd in g["sides"]}
             incoming = [a] if kind == "add_game" else list(a.get("games") or [])
@@ -582,10 +579,24 @@ class Agent:
             else:
                 msg = f"Add {len(added)} games ({added[0]['id']}–{added[-1]['id']})"
         else:
-            g = labels.get(a["label"].strip().lower())
-            if not g:
+            try:
+                meta = json.loads(base64.b64decode((await self._gh("GET", "season_meta.json"))["content"]))
+            except Exception:
+                log.exception("couldn't read season_meta.json")
+                res.message = "Couldn't read season_meta.json, nothing changed, react again to retry"
+                res.keep_pending = True
+                return res
+            # A season missing from a readable file just has no playoff ids.
+            season_meta = meta.get(f"s{self.league.current}") if isinstance(meta, dict) else None
+            hits = find_labeled(games, season_meta, a["label"])
+            if not hits:
                 res.message = f"Couldn't find {a['label']}."
                 return res
+            if len(hits) > 1:
+                res.message = (f"{a['label']} matches more than one game: {candidates(hits)}. "
+                               f"Nothing changed. Ask again with the key (e.g. {hits[0]['key']}).")
+                return res
+            g = hits[0]["game"]
             if kind == "grade_out":
                 hit = False
                 for sd in g["sides"]:
@@ -713,6 +724,9 @@ class Agent:
             err = type(e).__name__ + (f", HTTP {status}" if status else "")
             await channel.send(f"Publishing failed ({err}). Nothing was published and the approval is still open. "
                                f"React ✅ again to retry.", allowed_mentions=none)
+            return
+        if done.keep_pending:  # e.g. season_meta.json unreadable: nothing changed, ✅ again retries
+            await channel.send(f"{done.message}.", allowed_mentions=none)
             return
         # From here on the outcome is decided: remove the approval before anything else can fail.
         self.pending.pop(mid, None)
