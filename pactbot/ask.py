@@ -96,7 +96,7 @@ class Asker:
         # Discord usernames are unique, so they also work (lowercase, no @).
         self.allowed_names = {x.strip().lower().lstrip("@") for x in os.environ.get("ALLOWED_USERNAMES", "").split(",") if x.strip()}
         self.daily_cap = int(os.environ.get("MAX_DAILY_CALLS", "200"))
-        self.open_chat = os.environ.get("CHAT_OPEN", "1").strip().lower() not in ("0", "false", "no", "off")
+        self.open_chat = os.environ.get("CHAT_OPEN", "0").strip().lower() in ("1", "true", "yes", "on")
         self.user_cap = int(os.environ.get("PER_USER_DAILY", "25") or 25)
         self.context_msgs = int(os.environ.get("CONTEXT_MESSAGES", "10") or 10)
         self.day = date.today()
