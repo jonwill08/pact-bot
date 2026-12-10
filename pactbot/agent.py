@@ -13,7 +13,7 @@ import discord
 import httpx
 
 from .batch import (
-    IMAGE_CAP, LOOKBACK_DAYS, Shot, approval_text, canon_team, dedupe_games, drop_index, select_shots, summary_text,
+    IMAGE_CAP, LOOKBACK_DAYS, Shot, approval_text, canon_team, dedupe_games, resolve_team, drop_index, select_shots, summary_text,
 )
 from .data import League
 
@@ -442,7 +442,7 @@ class Agent:
         return known
 
     def _normalize_side(self, sd: dict, known: set[str], games: list) -> dict:
-        team = self._canon_team(sd["team"], known)
+        team = resolve_team(sd["team"], sd.get("players", []), known, games)
         ps = []
         for p in sd["players"]:
             row = {k: p[k] for k in ("p", "g", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft")}
@@ -667,8 +667,14 @@ class Agent:
             existing, known = self.league.games(), self._known_teams()
         except Exception:
             existing, known = [], set()
+        new_names = []
+        for g in queued:  # put every side on its real team before dedupe and the approval text
+            for sd in g.get("sides", []):
+                sd["team"] = resolve_team(sd.get("team", ""), sd.get("players", []), known, existing)
+                if known and sd["team"] not in known:
+                    new_names.append(sd["team"])
         keep, skipped = dedupe_games(queued, existing, known)
-        flags = skipped + model_flags
+        flags = skipped + model_flags + [f"{t} isn't an existing team — check the name before approving" for t in sorted(set(new_names))]
         if not keep:
             site_dupes = queued and not model_flags and all(
                 s.startswith("already on the site") or s.startswith("duplicate in this batch") for s in skipped)

@@ -76,6 +76,37 @@ def canon_team(name: str, known: set[str]) -> str:
     return base if base.lower().startswith("team") else f"Team {base}"
 
 
+def roster_team(players: list[dict], games: list[dict], known: set[str], need: int = 2) -> str | None:
+    """The team most of these players last played for. League rule: a team is identified by its players,
+    never by the name on the screenshot (the model sometimes writes the captain's gamertag, e.g. "Team LILVEEJR")."""
+    last: dict[str, str] = {}
+    for g in sorted(games, key=lambda g: g.get("id", 0)):
+        for sd in g.get("sides", []):
+            if sd.get("team") in known:
+                for p in sd.get("players", []):
+                    last[p.get("p")] = sd["team"]
+    votes: dict[str, int] = {}
+    for p in players or []:
+        t = last.get(p.get("p"))
+        if t:
+            votes[t] = votes.get(t, 0) + 1
+    if not votes:
+        return None
+    team, n = max(votes.items(), key=lambda kv: kv[1])
+    return team if n >= need else None
+
+
+def resolve_team(name: str, players: list[dict], known: set[str], games: list[dict]) -> str:
+    """Existing team for this side: the name if it matches a team, else whoever the players play for.
+    If 3+ players last played for a different team than the name says, the players win."""
+    t = canon_team(name, known)
+    by_roster = roster_team(players, games, known)
+    if t in known:
+        strong = roster_team(players, games, known, need=3)
+        return strong if strong and strong != t else t
+    return by_roster or t
+
+
 def _pair_key(sides: list[dict], known: set[str]) -> tuple | None:
     if len(sides) != 2:
         return None

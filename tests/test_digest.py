@@ -48,3 +48,19 @@ def test_digest_covers_only_this_week():
     # Both teams have already played past a 2-team schedule, so nobody has games left.
     assert "Within reach" not in out
     assert build_digest(raw, dt.date(2027, 1, 20)) == ""
+
+
+def test_side_named_after_the_captain_goes_to_the_real_team():
+    from pactbot.batch import resolve_team
+    vee = ["IvFlight", "CashoutAC", "LILVEEJR", "Sam_iwnl1", "StayPaidTwan"]
+    tre = ["a1", "a2", "szning", "a4", "a5"]
+    games = [{"id": 1, "sides": [{"team": "Team Vee", "players": [{"p": n} for n in vee]},
+                                 {"team": "Team Tre", "players": [{"p": n} for n in tre]}]}]
+    known = {"Team Vee", "Team Tre"}
+    assert resolve_team("Team LILVEEJR", [{"p": n} for n in vee], known, games) == "Team Vee"
+    assert resolve_team("szning", [{"p": n} for n in tre], known, games) == "Team Tre"
+    assert resolve_team("Team Vee (LILVEEJR)", [{"p": n} for n in vee], known, games) == "Team Vee"
+    # the name says Tre but the players are Vee's: the players win
+    assert resolve_team("Team Tre", [{"p": n} for n in vee], known, games) == "Team Vee"
+    # a real one- or two-player trade doesn't override a correct name
+    assert resolve_team("Team Tre", [{"p": "CashoutAC"}, {"p": "a1"}, {"p": "a2"}, {"p": "new1"}, {"p": "new2"}], known, games) == "Team Tre"
