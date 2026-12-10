@@ -14,9 +14,10 @@ import discord
 import httpx
 
 from .batch import (
-    IMAGE_CAP, LOOKBACK_DAYS, Shot, approval_text, canon_team, dedupe_games, resolve_team, is_box_channel, is_box_request, usable_image, drop_index, select_shots, summary_text,
+    IMAGE_CAP, LOOKBACK_DAYS, Shot, approval_text, canon_team, dedupe_games, _score_line, resolve_team, is_box_channel, is_box_request, usable_image, drop_index, select_shots, summary_text,
 )
 from . import channels
+from .validate import validate_game
 from .data import League
 
 log = logging.getLogger("pactbot.agent")
@@ -105,9 +106,15 @@ class ApplyResult:
     games: list = field(default_factory=list)  # games added by add_game / add_games
     game: dict | None = None                   # the one added game, when exactly one
     recap: str = ""
+    skipped: list = field(default_factory=list)  # incoming games not added (already on the site, duplicates)
+    committed: bool = False                      # True only when a commit to GitHub happened
 
     def __str__(self) -> str:
         return self.message
+
+
+class ApplyBlocked(Exception):
+    """The change can't be published as proposed (hard validation problems). Nothing was committed."""
 
 
 class Agent:
@@ -124,6 +131,7 @@ class Agent:
         self.notes = ""
         self.pending: dict[int, dict] = {}  # approval message id -> proposed change
         self._pending_loaded = False
+        self._claimed: set[int] = set()  # approval message ids being handled right now
         from .memory import Memory
         from .identity import Identity
         self.memory = Memory(self)
@@ -539,6 +547,14 @@ class Agent:
             known = {sd["team"] for g in games for sd in g["sides"]}
             incoming = [a] if kind == "add_game" else list(a.get("games") or [])
             next_id = max(g["id"] for g in games) + 1 if games else 1
+            incoming, res.skipped = dedupe_games(incoming, games, known)
+            blocked = []
+            for one in incoming:
+                hard, _ = validate_game(one, None)
+                if hard:
+                    blocked.append(f"{_score_line(one.get('sides') or [])}: {'; '.join(hard)}")
+            if blocked:
+                raise ApplyBlocked("; ".join(blocked))
             added = []
             for one in incoming:
                 sides = [self._normalize_side(sd, known, games) for sd in one["sides"]]
@@ -556,7 +572,7 @@ class Agent:
             except Exception:
                 res.recap = ""
             if not added:
-                res.message = "Nothing to add."
+                res.message = "Nothing to add: already on the site" if res.skipped else "Nothing to add."
                 return res
             if len(added) == 1:
                 s0, s1 = added[0]["sides"]
@@ -584,6 +600,7 @@ class Agent:
                 msg = f"Set {a['label']} date to {a['date']}"
         await self._commit_games(games, path, cur, f"{msg} (PactBot, approved by {approver})")
         res.message = msg
+        res.committed = True
         return res
 
     async def _edit_or_send(self, channel, message_id: int, text: str) -> None:
@@ -599,10 +616,12 @@ class Agent:
 
     async def drop_pending(self, message_id: int, index: int, channel) -> bool:
         """Remove game `index` (1-based) from a batch approval and rewrite that message. False if it isn't one."""
+        if message_id in self._claimed:
+            return False
         if message_id not in self.pending:
             await self.load_pending()
         change = self.pending.get(message_id)
-        if not change or change.get("kind") != "add_games":
+        if not change or change.get("kind") != "add_games" or message_id in self._claimed:
             return False
         games = change["args"].get("games") or []
         if index < 1 or index > len(games):
@@ -630,45 +649,89 @@ class Agent:
                 pass
 
     async def on_reaction(self, payload: discord.RawReactionActionEvent, allowed) -> None:
-        if payload.user_id == self.client.user.id:
+        mid = payload.message_id
+        if payload.user_id == self.client.user.id or mid in self._claimed:
             return
-        if payload.message_id not in self.pending:
+        if mid not in self.pending:
             await self.load_pending()
-        if payload.message_id not in self.pending:
+        if mid not in self.pending:
             return
         emoji = str(payload.emoji)
         user = self.client.get_user(payload.user_id) or await self.client.fetch_user(payload.user_id)
         if not allowed(user):
             return
         channel = self.client.get_channel(payload.channel_id) or await self.client.fetch_channel(payload.channel_id)
+        if mid in self._claimed:
+            return
         idx = drop_index(emoji)
-        if idx and self.pending[payload.message_id].get("kind") == "add_games":
-            await self.drop_pending(payload.message_id, idx, channel)
+        if idx and (self.pending.get(mid) or {}).get("kind") == "add_games":
+            await self.drop_pending(mid, idx, channel)
             return
         if emoji not in (GOOD, BAD):
             return
-        change = self.pending.pop(payload.message_id)
-        await self.save_pending()
+        # Claim synchronously (no await between the check and the add) so a second reaction can't double-handle.
+        if mid in self._claimed:
+            return
+        self._claimed.add(mid)
+        try:
+            await self._decide(mid, emoji, user, channel)
+        finally:
+            self._claimed.discard(mid)
+
+    async def _decide(self, mid: int, emoji: str, user, channel) -> None:
+        none = discord.AllowedMentions.none()
+        change = self.pending.get(mid)
+        if not change:
+            return
         if emoji == BAD:
-            await self._edit_or_send(channel, payload.message_id, f"Cancelled by {user.name}. Nothing added.")
+            self.pending.pop(mid, None)
+            await self.save_pending()
+            await self._edit_or_send(channel, mid, f"Cancelled by {user.name}. Nothing added.")
             return
         try:
-            done = await self.apply(change, user.name)
+            done = await self.apply(change, user.name)  # the approval stays pending until this succeeds
+        except ApplyBlocked as e:
+            log.warning("publish blocked: %s", e)
+            await channel.send(f"Not published: {e}. Nothing changed. Drop that game with its number emoji "
+                               f"(or reply `drop N`), or ❌ to cancel."[:2000], allowed_mentions=none)
+            return
+        except Exception as e:
+            log.exception("apply failed")
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            err = type(e).__name__ + (f", HTTP {status}" if status else "")
+            await channel.send(f"Publishing failed ({err}). Nothing was published and the approval is still open. "
+                               f"React ✅ again to retry.", allowed_mentions=none)
+            return
+        # From here on the outcome is decided: remove the approval before anything else can fail.
+        self.pending.pop(mid, None)
+        await self.save_pending()
+        try:
+            if not done.committed:
+                text = done.message
+                if done.skipped:
+                    text += "\n" + "\n".join(done.skipped)
+                await self._edit_or_send(channel, mid, text)
+                if done.skipped:  # already on the site, so the sources are published
+                    await self._checkmark_sources(change.get("sources", []))
+                return
             if change["kind"] == "add_games":
                 from .reach import batch_notes
                 note = batch_notes(self.league.raw or {}, done.games)
-                text = summary_text(done.games, note, user.name, change.get("dropped"))
-                await self._edit_or_send(channel, payload.message_id, text)
+                dropped = list(change.get("dropped") or []) + list(done.skipped)
+                await self._edit_or_send(channel, mid, summary_text(done.games, note, user.name, dropped))
             else:
                 from .reach import publish_note, published_message
                 note = publish_note(self.league.raw or {}, done.game) if change["kind"] == "add_game" and done.game else ""
                 recap_line = done.recap if change["kind"] == "add_game" else ""
-                await channel.send(published_message(done.message, recap_line, note),
-                                   allowed_mentions=discord.AllowedMentions.none())
+                await channel.send(published_message(done.message, recap_line, note), allowed_mentions=none)
             await self._checkmark_sources(change.get("sources", []))
         except Exception as e:
-            log.exception("apply failed")
-            await channel.send(f"Couldn't publish ({type(e).__name__}). Nothing changed.")
+            log.exception("published, but the follow-up failed")
+            try:
+                await channel.send(f"Published: {done.message}. The summary couldn't be posted ({type(e).__name__}).",
+                                   allowed_mentions=none)
+            except Exception:
+                log.exception("couldn't post the published notice")
 
     async def find_person(self, msg: discord.Message, name: str):
         """The Discord account behind a name: an @mention in the message, then recent authors here, then the member cache."""
