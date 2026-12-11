@@ -206,9 +206,15 @@ class Asker:
         if not text:
             return  # nothing more to say (e.g. a proposal was already posted)
         try:
+            text, ids = self.agent.ids.pings(text, skip_ids={msg.author.id})
+            pinged = discord.AllowedMentions(users=[discord.Object(id=u) for u in ids], everyone=False, roles=False, replied_user=False)
+            try:
+                await self.agent.ids.flush()
+            except Exception:
+                log.exception("couldn't save who's who")
             for i in range(0, len(text) or 1, 1900):
                 chunk = text[i:i + 1900] or "(no answer)"
-                await msg.reply(chunk, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+                await msg.reply(chunk, mention_author=False, allowed_mentions=pinged)
         except discord.Forbidden:
             log.warning("No permission to post in #%s (%s). Give the bot's role View Channel, Send Messages "
                         "and Read Message History there.", getattr(msg.channel, "name", "?"), msg.channel.id)
