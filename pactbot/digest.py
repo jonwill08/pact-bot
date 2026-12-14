@@ -125,7 +125,13 @@ def build_digest(raw: dict, today: dt.date, site: str = "") -> str:
         left = max(0, PER_OPP * (n_teams - 1) - (r["w"] + r["l"]))
         gbs = "–" if i == 1 else (f"{gb:g}" if gb else "–")
         st.append(f"`{i}.` **{short(r['team'])}** {r['w']}–{r['l']} · {gbs} GB · {left} left{arrow}")
-    lines.append("\n**Standings**\n" + "\n".join(st))
+    if S.get("final") and S.get("seeds"):
+        # Regular season over: show the commissioner's seeds, no GB / games left.
+        rec = {r["team"]: r for r in now_t}
+        st = [f"`{i}.` **{short(t)}** {rec[t]['w']}–{rec[t]['l']}" for i, t in enumerate(S["seeds"], 1) if t in rec]
+        lines.append("\n**Final standings · playoff seeds**\n" + "\n".join(st))
+    else:
+        lines.append("\n**Standings**\n" + "\n".join(st))
 
     # game score leaders among qualified players
     q = raw.get("qualify_games", {}).get("by_season", {}).get(cur, 5)

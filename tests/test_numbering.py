@@ -149,10 +149,29 @@ def test_season_missing_from_meta_means_no_playoffs():
     assert ag.puts[0][1][2]["date"] == "Dec 9"
 
 
-def test_add_game_does_not_fetch_meta():
-    ag = make([gm(1, 60, 30)])
-    new = {"date": "Dec 8", "sides": [
+def _new_game():
+    return {"date": "Dec 8", "sides": [
         {"team": "Team Vee", "pts": 50, "players": [pl(f"a{i}") for i in range(5)]},
         {"team": "Team Mace", "pts": 40, "players": [pl(f"b{i}") for i in range(5)]}]}
-    res = run(ag, "add_game", **new)
-    assert res.committed and "season_meta.json" not in ag.gets
+
+
+def test_regular_season_add_game_only_writes_the_games_file():
+    ag = make([gm(1, 60, 30)])
+    res = run(ag, "add_game", **_new_game())
+    assert res.committed and [p for p, _ in ag.puts] == ["games_s3.json"]
+
+
+def test_after_the_regular_season_new_games_are_playoff_games():
+    meta = {"s3": {"regular_season_final": True, "seeds": ["Team Vee", "Team Mace"], "playoff_ids": [],
+                   "playoff_labels": {}, "series": [{"round": "Round 1 · #1 Vee vs #2 Mace", "ids": [], "a": "Team Vee", "b": "Team Mace"}]}}
+    ag = make([gm(1, 60, 30)], meta=meta)
+    res = run(ag, "add_game", **_new_game())
+    assert res.committed and [p for p, _ in ag.puts] == ["season_meta.json", "games_s3.json"]
+    saved = ag.puts[0][1]["s3"]
+    assert saved["playoff_ids"] == [2] and saved["playoff_labels"] == {"2": "Round 1 G1"} and saved["series"][0]["ids"] == [2]
+
+
+def test_add_game_meta_failure_keeps_approval():
+    ag = make([gm(1, 60, 30)], meta_error=True)
+    res = run(ag, "add_game", **_new_game())
+    assert not res.committed and res.keep_pending and not ag.puts

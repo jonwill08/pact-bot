@@ -17,6 +17,7 @@ from .batch import (
     IMAGE_CAP, LOOKBACK_DAYS, Shot, approval_text, canon_team, dedupe_games, _score_line, resolve_team, is_box_channel, is_box_request, usable_image, drop_index, select_shots, summary_text,
 )
 from . import channels
+from .playoffs import is_playoffs, place_game
 from .validate import validate_game
 from .numbering import candidates, find as find_labeled
 from .data import CAREER_STATS, League, is_all_seasons
@@ -580,13 +581,31 @@ class Agent:
                     blocked.append(f"{_score_line(one.get('sides') or [])}: {'; '.join(hard)}")
             if blocked:
                 raise ApplyBlocked("; ".join(blocked))
-            added = []
+            # After the regular season is final, every new game is a playoff game: it has to be registered
+            # in season_meta.json or the site counts it in the regular season.
+            meta = meta_cur = None
+            try:
+                meta_cur = await self._gh("GET", "season_meta.json")
+                meta = json.loads(base64.b64decode(meta_cur["content"]))
+            except Exception:
+                log.exception("couldn't read season_meta.json")
+            sm = meta.get(f"s{self.league.current}") if isinstance(meta, dict) else None
+            postseason = is_playoffs(sm)
+            if meta is None and any(True for _ in incoming):
+                res.message = "Couldn't read season_meta.json, so I can't tell regular season from playoffs. Nothing changed, react again to retry"
+                res.keep_pending = True
+                return res
+            added, po_labels = [], []
             for one in incoming:
                 sides = [self._normalize_side(sd, known, games) for sd in one["sides"]]
                 for sd in sides:
                     known.add(sd["team"])
                 games.append({"id": next_id, "full": True, "date": one.get("date", ""), "sides": sides})
-                added.append({"id": next_id, "date": one.get("date", ""), "playoff": False, "full": True, "sides": sides})
+                lab = place_game(sm, next_id, sides[0]["team"], sides[1]["team"]) if postseason else ""
+                if lab:
+                    po_labels.append(lab)
+                added.append({"id": next_id, "date": one.get("date", ""), "playoff": postseason, "full": True, "sides": sides,
+                              **({"label": lab} if lab else {})})
                 next_id += 1
             # league.json doesn't have these yet; the reach note is computed against that snapshot.
             res.games = added
@@ -604,6 +623,12 @@ class Agent:
                 msg = f"Add game {added[0]['id']}: {s0['team']} {s0['pts']}-{s1['pts']} {s1['team']}"
             else:
                 msg = f"Add {len(added)} games ({added[0]['id']}–{added[-1]['id']})"
+            if po_labels:
+                msg += " · playoffs: " + ", ".join(po_labels)
+                # season_meta first: a dangling playoff id is harmless, a playoff game counted as regular season isn't.
+                body = json.dumps(meta, indent=1) + "\n"  # same format as the file (\u00b7 escapes)
+                await self._gh("PUT", "season_meta.json", json={"message": f"{msg} (PactBot, approved by {approver})",
+                               "content": base64.b64encode(body.encode()).decode(), "sha": meta_cur["sha"]})
         else:
             try:
                 meta = json.loads(base64.b64decode((await self._gh("GET", "season_meta.json"))["content"]))
