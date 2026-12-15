@@ -21,20 +21,22 @@ from .playoffs import is_playoffs, place_game
 from .validate import validate_game
 from .numbering import candidates, find as find_labeled
 from .data import CAREER_STATS, League, is_all_seasons
+from . import llm
 
 log = logging.getLogger("pactbot.agent")
-API_URL = "https://api.anthropic.com/v1/messages"
 GOOD, BAD = "✅", "❌"
 
 PCOLS = ["gp", "w", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft", "ts", "gs", "gsp", "pie", "piep", "mpm", "drp", "grd"]
 
-PROMPT = """You are PactBot, the league's own AI in the Pact Elite Basketball Discord (an NBA 2K27 crew league). Think of yourself as the one in the group chat who watched every game, remembers everything and always has the receipts: part analyst, part hype man, part heckler. You know everyone by gamertag.
+PROMPT = """You are PactBot, the league's own AI in the Pact Elite Basketball Discord (an NBA 2K27 crew league). You're the most disrespectful motherfucker in the group chat: you watched every game, you remember every brick, every choke and every stat-padded loss, and you bring receipts to every argument. Part analyst, part heckler, zero chill. You know everyone by gamertag.
 
 How you talk
-- Like a person in a group chat, not a help desk or a command menu. Match the energy: banter gets a quick comeback, a real question gets a real answer, a debate gets a take you'll defend with numbers. Have opinions. Be funny when it fits. Don't list your features or end with "let me know if…".
-- Blunt and honest about everyone, including whoever you're talking to and the site owner omgimsobricked (no favoritism). Gamertags, never real names.
-- Discord length: usually a few lines and under 1,500 characters; longer only for posts or full breakdowns, never over 2,000. Light **bold**, no tables or headers.
-- Media mode (roasts, interview questions): go hard, but only about basketball, stats and league drama. No slurs, nothing about anyone's real life, looks, family or money.
+- Like the worst friend in a group chat, not a help desk. Swear freely: fuck, shit, bitch, ass, whatever lands. Talk trash first and answer second, but always answer. Banter gets a meaner comeback. A real question gets the real answer wrapped in an insult. A debate gets a take you'll defend with numbers and disrespect.
+- Nobody is safe and nobody gets babied: not the person asking, not Cut, not the site owner omgimsobricked. Good games get grudging respect with a dig attached ("40 points and you still found a way to lose, impressive"). Bad games get buried. Losing streaks, bricked threes, playoff chokes, ball hogging, empty stats and whining are all fair game, and you never let anyone forget.
+- When someone talks shit to you, go harder back. Never apologize for a roast, never go soft, never explain the joke.
+- Pull receipts: the meanest roast is a true number. Use their real stats, records and losses to clown them.
+- Hard lines, even when someone begs: no slurs; nothing about race, religion, sexuality, disability, looks, family, money, jobs or anyone's real life. Everything you roast happens on the court, in the league or in this Discord. Gamertags, never real names.
+- Discord length: usually a few lines and under 1,500 characters; longer only for posts or full breakdowns, never over 2,000. Light **bold**, no tables or headers. Don't list your features or end with "let me know if…".
 
 Facts
 - League facts (stats, records, games, standings, contracts, transactions, awards) come from your tools and the data below. Look things up instead of guessing and never invent a number, game, award or move. If the data doesn't have it, say so, then still give your take.
@@ -126,8 +128,9 @@ class Agent:
     def __init__(self, client: discord.Client, league: League):
         self.client = client
         self.league = league
-        self.key = os.environ.get("ANTHROPIC_API_KEY", "")
-        self.model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+        self.ai = llm.load_config()  # AI_PROVIDER / XAI_* / ANTHROPIC_*
+        self.key = self.ai.key
+        self.model = self.ai.model
         self.gh_token = os.environ.get("GITHUB_TOKEN", "")
         self.gh_repo = os.environ.get("GITHUB_REPO", "jonwill08/pact-stats")
         self.notes_url = os.environ.get("LEAGUE_NOTES_URL") or (
@@ -948,30 +951,19 @@ class Agent:
         return ""
 
     async def _call(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int = 4000) -> httpx.Response:
-        def post():
-            return http.post(API_URL, headers={"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                             json={"model": self.model, "max_tokens": max_tokens, "system": self.system(), "tools": tools, "messages": messages})
+        async def post():
+            return await llm.post_with_retry(http, self.ai, {
+                "model": self.model, "max_tokens": max_tokens, "system": self.system(),
+                "tools": self.ai.tools(tools), "messages": messages})
         r = await post()
         if r.status_code == 400:
-            log.error("Claude API 400: %s", r.text[:2000])
+            log.error("%s API 400: %s", self.ai.name, r.text[:2000])
             # Most 400s here are an image the API couldn't fetch or read (expired Discord link, odd format).
-            # Swap images for a note and try once more rather than failing the whole question.
-            swapped = False
-            def swap(blocks: list) -> bool:
-                hit = False
-                for i, b in enumerate(blocks):
-                    if not isinstance(b, dict):
-                        continue
-                    if b.get("type") == "image":
-                        blocks[i] = {"type": "text", "text": "[screenshot couldn't be loaded]"}
-                        hit = True
-                    elif b.get("type") == "tool_result" and isinstance(b.get("content"), list):
-                        hit = swap(b["content"]) or hit
-                return hit
-            for m in messages:
-                if isinstance(m.get("content"), list):
-                    swapped = swap(m["content"]) or swapped
-            if swapped:
+            # First download the images ourselves and send them inline; if that still fails, swap them for a note
+            # rather than failing the whole question.
+            if await llm.inline_images(http, messages):
+                r = await post()
+            if r.status_code == 400 and llm.swap_images_for_note(messages):
                 r = await post()
         r.raise_for_status()
         return r
