@@ -112,9 +112,9 @@ tests/test_bot.py      offline tests
 
 `players` / `po_players` hold per-game averages (`pts`, `reb`, `ast`, `stl`, `blk`, `to`, `fg`, `tp`, `ft`, `opp`, `net`, `grd`, `gp`). Each game has a `label`, `playoff` flag and two `sides` with full box score lines.
 
-## @mention answers (Claude)
+## @mention answers (Grok)
 
-Tag the bot in any channel it can see ("@PACT 2K League who leads in steals?") and it answers with Claude,
+Tag the bot in any channel it can see ("@PACT 2K League who leads in steals?") and it answers with Grok (xAI),
 using the league data in `data/league.json`. Only Discord users listed in `ALLOWED_USER_IDS` get answers;
 everyone else is silently ignored.
 
@@ -122,13 +122,25 @@ Extra environment variables:
 
 | Variable | What it is |
 |---|---|
-| `ANTHROPIC_API_KEY` | API key from console.anthropic.com |
+| `XAI_API_KEY` | API key from console.x.ai. Setting it turns the bot on with Grok |
+| `XAI_MODEL` | Optional, default `grok-4.7` (must support tool calling and image input) |
+| `AI_PROVIDER` | Optional: `xai` or `anthropic`. Default is `xai` when `XAI_API_KEY` is set. **Set `anthropic` to roll back to Claude** |
+| `ANTHROPIC_API_KEY` | Only for the Claude path (AI_PROVIDER=anthropic), from console.anthropic.com |
 | `ALLOWED_USERNAMES` | Comma-separated Discord usernames allowed to tag the bot (e.g. `cassiusclayed,cutcarter`) |
 | `ALLOWED_USER_IDS` | Optional: numeric Discord user IDs, same purpose |
-| `ANTHROPIC_MODEL` | Optional, default `claude-haiku-5-5` |
+| `ANTHROPIC_MODEL` | Optional, Claude path only, default `claude-sonnet-5-5` |
 | `MAX_DAILY_CALLS` | Optional safety cap per day, default 200 |
 
-Say "media mode" or "roast" in the question for the roast voice.
+The bot's voice is set in `PROMPT` in `pactbot/agent.py`: a foul-mouthed, disrespectful group-chat heckler that
+roasts only what happens on the court, in the league or in the Discord (no slurs, nothing about real lives). There is no
+separate "media mode" any more; it's always on.
+
+**AI provider** (`pactbot/llm.py`). Both providers are called through the same Messages-style API (tools, images,
+tool results), so the agent loop is identical. xAI serves it at `https://api.x.ai/v1/messages`; Claude at
+`https://api.anthropic.com/v1/messages`. `AI_PROVIDER` picks one (default `xai` when `XAI_API_KEY` is set, else
+`anthropic`). Rate limits, overloads and 5xx errors are retried twice. If the provider can't fetch a screenshot link,
+the bot downloads the image itself and sends it inline; if that fails too, the image is replaced with a note so the
+question still gets answered. The daily caps (`MAX_DAILY_CALLS`, `PER_USER_DAILY`) are unchanged.
 
 **All-time (career) leaders.** The bot's `leaders` tool takes `season: "all"` (also "career" or "all-time") and
 returns a leaderboard across every season in `league.json` (S1, S2, S3, ...). It adds up the per-game box
@@ -140,7 +152,7 @@ Hidden players are left out. Graded-out lines count as games with zero stats, as
 
 ## Conversation and site updates (v2)
 
-Mentions and replies go to a Claude agent (`pactbot/agent.py`) with tools for player game logs, box scores,
+Mentions and replies go to an AI agent (Grok by default) (`pactbot/agent.py`) with tools for player game logs, box scores,
 leaders, teams, contracts, transactions, reviews and media day. It loads `league_notes.md` from the stats site
 for background knowledge.
 
@@ -168,7 +180,7 @@ real-data check in `tests/test_validate_s3.py`.
 
 | Variable | What it is |
 |---|---|
-| `ANTHROPIC_MODEL` | Default `claude-sonnet-5-5` |
+| `XAI_API_KEY` / `XAI_MODEL` / `AI_PROVIDER` | See above. Default model `grok-4.7`; `AI_PROVIDER=anthropic` rolls back to Claude (then `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` apply) |
 | `GITHUB_TOKEN` | Fine-grained token with Contents read/write on `jonwill08/pact-stats` only. Without it, the bot can't propose edits. |
 | `GITHUB_REPO` | Default `jonwill08/pact-stats` |
 | `LEAGUE_NOTES_URL` | Optional; default is `league_notes.md` next to `LEAGUE_DATA_URL` |
