@@ -45,11 +45,11 @@ async def run() -> None:
     from .ask import Asker
     asker = Asker(client, league)
     if asker.enabled:
-        log.info("@mention answers on (%s), %d admin(s), model %s",
+        log.info("@mention answers on (%s), %d admin(s), %s model %s",
                  "everyone, %d/day each" % asker.user_cap if asker.open_chat else "admins only",
-                 len(asker.allowed) + len(asker.allowed_names), asker.model)
+                 len(asker.allowed) + len(asker.allowed_names), asker.agent.ai.provider, asker.model)
     else:
-        log.info("@mention answers off (set ANTHROPIC_API_KEY and ALLOWED_USERNAMES or ALLOWED_USER_IDS to turn on)")
+        log.info("@mention answers off (set XAI_API_KEY (or ANTHROPIC_API_KEY with AI_PROVIDER=anthropic) and ALLOWED_USERNAMES or ALLOWED_USER_IDS to turn on)")
 
     @client.event
     async def on_message(message: discord.Message):

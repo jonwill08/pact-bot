@@ -21,7 +21,6 @@ try:
 except Exception:  # pragma: no cover
     import datetime as _dt
     TZ = _dt.timezone(_dt.timedelta(hours=-5))
-API_URL = "https://api.anthropic.com/v1/messages"
 
 COLS = ["gp", "w", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ts", "gs", "gsp", "pie", "mpm", "grd"]
 
@@ -98,7 +97,6 @@ class Asker:
     def __init__(self, client: discord.Client, league: League):
         self.client = client
         self.league = league
-        self.key = os.environ.get("ANTHROPIC_API_KEY", "")
         self.allowed = {int(x) for x in re.split(r"[,\s]+", os.environ.get("ALLOWED_USER_IDS", "")) if x.strip().isdigit()}
         # Discord usernames are unique, so they also work (lowercase, no @).
         self.allowed_names = {x.strip().lower().lstrip("@") for x in os.environ.get("ALLOWED_USERNAMES", "").split(",") if x.strip()}
@@ -113,6 +111,7 @@ class Asker:
         from .agent import Agent
         self.agent = Agent(client, league)
         self.model = self.agent.model
+        self.key = self.agent.key
 
     @property
     def enabled(self) -> bool:
@@ -201,8 +200,8 @@ class Asker:
         try:
             text = await self.agent.answer(msg, messages[:-1], question, admin=admin)
         except Exception as e:  # keep the bot alive on any API problem
-            log.exception("Claude API call failed")
-            text = f"Couldn't reach Claude right now ({type(e).__name__}). Try again in a minute."
+            log.exception("%s API call failed", self.agent.ai.name)
+            text = f"Couldn't reach {self.agent.ai.name} right now ({type(e).__name__}). Try again in a minute."
         if not text:
             return  # nothing more to say (e.g. a proposal was already posted)
         try:
