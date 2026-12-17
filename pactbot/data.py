@@ -67,7 +67,8 @@ class League:
         return str(self.raw.get("current_season", "1"))
 
     def season(self, s: str | int | None = None) -> dict:
-        return self.raw["seasons"][str(s or self.current)]
+        # A current season the export doesn't list yet reads as an empty season instead of raising.
+        return self.raw["seasons"].get(str(s or self.current)) or {}
 
     def seasons(self) -> list[str]:
         return sorted(self.raw["seasons"].keys(), key=int)
@@ -141,6 +142,63 @@ class League:
                 return team
         return None
 
+    # ---------- teams across seasons ----------
+    def _season_teams(self, s: str) -> set[str]:
+        d = self.season(s)
+        teams = {sd["team"] for g in d.get("games", []) for sd in g.get("sides", []) if sd.get("team")}
+        teams |= {t["team"] for t in d.get("standings", []) if t.get("team")}
+        return teams
+
+    def _crews(self, s: str) -> dict:
+        """season_meta.json sN.crews, if the site's league.json publishes it (per season or at the top level)."""
+        for src in (self.season(s).get("crews"), (self.raw.get("crews") or {}).get(f"s{s}") if isinstance(self.raw.get("crews"), dict) else None,
+                    (self.raw.get("season_meta") or {}).get(f"s{s}", {}).get("crews") if isinstance(self.raw.get("season_meta"), dict) else None):
+            if isinstance(src, dict) and src:
+                return src
+        return {}
+
+    def known_teams(self, s: str | None = None) -> set[str]:
+        """Teams of a season. Before that season has games: its crews list from league.json if published,
+        otherwise the previous season's teams."""
+        s = str(s or self.current)
+        teams = self._season_teams(s)
+        if teams:
+            return teams
+        crews = self._crews(s)
+        if crews:
+            return set(crews)
+        if s.isdigit():
+            for prev in range(int(s) - 1, 0, -1):
+                teams = self._season_teams(str(prev))
+                if teams:
+                    return teams
+        return set()
+
+    def reference_games(self, s: str | None = None) -> list[dict]:
+        """Games used to tell which team a set of players belongs to. Before a season has games, the previous season's."""
+        s = str(s or self.current)
+        games = self.games(s)
+        if games or not s.isdigit():
+            return games
+        for prev in range(int(s) - 1, 0, -1):
+            if self.games(str(prev)):
+                return self.games(str(prev))
+        return []
+
+    def crew_of(self, team: str, s: str | None = None) -> str:
+        """Crew name for a team: from this season's games, else its crews list, else the previous season's games."""
+        s = str(s or self.current)
+        order = [s] + ([str(p) for p in range(int(s) - 1, 0, -1)] if s.isdigit() else [])
+        for k in order:
+            for g in reversed(self.games(k)):
+                for x in g.get("sides", []):
+                    if x.get("team") == team and x.get("name"):
+                        return x["name"]
+            c = self._crews(k).get(team)
+            if c:
+                return c
+        return ""
+
     # ---------- league tables ----------
     def standings(self, s: str | None = None) -> list[dict]:
         return self.season(s).get("standings", [])
@@ -194,6 +252,8 @@ class League:
             base_games = list(reg)
             if s == "3":  # compute2.py: the S3 PIE+ slot baseline also uses S2 games before id 238
                 base_games += [g for g in self.games("2") if g.get("id", 0) < 238]
+            elif s.isdigit() and int(s) > 3:  # compute2.py: a new season borrows every earlier season's games
+                base_games += [g for k in self.seasons() if k.isdigit() and int(k) < int(s) for g in self.games(k)]
             slotb = _slot_base(base_games)
             for g in all_games:
                 if bool(g.get("playoff")) != playoffs or len(g.get("sides", [])) < 2:
