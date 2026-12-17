@@ -169,3 +169,56 @@ def test_signing_takes_the_player_off_the_free_agent_list():
     apply_move(m, {"kind": "sign", "team": "Team Tre", "player": "CashoutAC", "years": 1}, "cutcarter", dt.date(2026, 12, 17))
     apply_move(m, {"kind": "sign", "team": "Team Tre", "player": "Zino", "years": 1, "reserve": True}, "cutcarter", dt.date(2026, 12, 17))
     assert [r[0] for r in m["FREE_AGENTS"]] == ["Baron Davis"]
+
+
+def _s4_book():
+    return {"TX": [], "CAPT3": {"Team EJ": "wristfroze5379"},
+            "CONTRACTS3": [{"team": "Team EJ", "used": 8, "cap": 13, "note": "", "fix": "", "rows": [
+                ["Joker", "IICertifiedII", "3 yrs", "3 yrs", "ok", ""]]},
+                           {"team": "Team Vee", "used": 9, "cap": 12, "note": "", "fix": "", "rows": []}],
+            "CONTRACTS4": [{"team": "Team EJ", "used": 4, "cap": 13, "note": "", "fix": "", "rows": [
+                ["omgiturneditover", "omgimsobricked", "2 yrs + player option", "2 yrs", "ok", ""],
+                ["Flight (All)", "IvFlight", "4 yrs max (2 left)", "2 yrs", "ok", ""],
+                ["Gone", "IICertifiedII", "Traded to Vee", None, "ok", ""]]}]}
+
+
+def test_moves_land_on_the_season4_sheets_once_posted():
+    import datetime as dt
+    from pactbot.moves import apply_move, find_active, rosters, team_obj
+    m = _s4_book()
+    apply_move(m, {"kind": "sign", "team": "Team EJ", "player": "StayPaidTwan", "years": 2}, "cutcarter", dt.date(2026, 12, 17))
+    ej4 = m["CONTRACTS4"][0]
+    assert [r[1] for r in ej4["rows"]][-1] == "StayPaidTwan"
+    assert ej4["used"] == 6  # posted count matched the sheet (4), so it follows
+    assert m["CONTRACTS3"][0]["rows"] == [["Joker", "IICertifiedII", "3 yrs", "3 yrs", "ok", ""]]  # Season 3 book untouched
+    assert team_obj(m, "Team EJ") is ej4
+    # Joker is gone from EJ's Season 4 sheet, even though the Season 3 book still lists him.
+    assert not find_active(m, "IICertifiedII", "Team EJ")
+    assert rosters(m)["Team EJ"] == ["wristfroze5379", "omgimsobricked", "IvFlight", "StayPaidTwan"]
+
+
+def test_season4_sheet_is_created_with_the_season3_cap():
+    import datetime as dt
+    from pactbot.moves import apply_move
+    m = _s4_book()
+    apply_move(m, {"kind": "sign", "team": "Team Vee", "player": "Sam_iwnl1", "years": 1}, "cutcarter", dt.date(2026, 12, 17))
+    vee4 = next(t for t in m["CONTRACTS4"] if t["team"] == "Team Vee")
+    assert vee4["cap"] == 12 and vee4["rows"][0][1] == "Sam_iwnl1"
+    assert m["CONTRACTS3"][1]["rows"] == []
+
+
+def test_two_year_team_option_and_new_player_warnings():
+    from pactbot.moves import warnings
+    m = _s4_book()
+    w = warnings({"kind": "sign", "team": "Team EJ", "player": "san1052", "years": 2, "option": "team"}, m, {"seasons": {}})
+    assert any("team options only go on a 1-year deal" in x for x in w)
+    assert any("looks new to the league" in x for x in w)
+
+
+def test_aliases_resolve_display_names_to_gamertags():
+    from pactbot.moves import canon_move, known_gamertags
+    m = _s4_book()
+    tags = known_gamertags(m, {"aliases": {"Baron Davis": "GGucci187"}, "seasons": {}})
+    mv = canon_move({"kind": "sign", "team": "Mace", "player": "Baron Davis", "years": 2}, dict(m, CONTRACTS3=m["CONTRACTS3"] + [
+        {"team": "Team Mace", "used": 0, "cap": 12, "note": "", "fix": "", "rows": []}]), tags)
+    assert mv["player"] == "GGucci187"
