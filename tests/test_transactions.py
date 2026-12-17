@@ -529,3 +529,30 @@ def test_roster_limit_is_8_not_counting_the_captain():
         v2.append([f"Q{i}", f"Extra{i}", "1 yr", "1 yr", "ok", ""])
     w = M.warnings({"kind": "sign", "team": "Team Vee", "player": "GGucci187", "years": 1}, seven, LEAGUE_RAW, TODAY)
     assert not any("players on the sheet" in x for x in w), w  # 8 players is allowed now
+
+
+# ---------------------------------------------------------------- Season 4 rollover (CONTRACTS4)
+
+def test_moves_go_to_contracts4_after_the_s4_rollover():
+    m = sample()
+    m["CONTRACTS4"] = copy.deepcopy(m["CONTRACTS3"])
+    for t in m["CONTRACTS4"]:  # rolled over: one year off, 1-year deals now at 0
+        for r in t["rows"]:
+            if r[3] == "1 yr":
+                r[3] = "0 yrs"
+    assert M.book_key(m) == "CONTRACTS4"
+    s3_before = copy.deepcopy(m["CONTRACTS3"])
+    mv = M.canon_move({"kind": "contract_change", "team": "Team Vee", "player": "Sam_iwnl1", "change": "re-sign",
+                       "years": 2, "date": "Dec 17"}, m, M.known_gamertags(m, None))
+    m, tx = M.apply_move(m, mv, "cutcarter", today=TODAY)
+    assert m["CONTRACTS3"] == s3_before  # the Season 3 record is not touched
+    row = next(r for t in m["CONTRACTS4"] if t["team"] == "Team Vee" for r in t["rows"] if r[1] == "Sam_iwnl1")
+    assert row[3] == "2 yrs", row
+    text = M.dump_moves(m)
+    assert '"CONTRACTS4": [\n  {' in text  # same one-row-per-line layout as CONTRACTS3
+    assert M.load_moves(text) == m
+
+
+def test_without_contracts4_the_book_is_contracts3():
+    m = sample()
+    assert M.book_key(m) == "CONTRACTS3" and M.book(m) is m["CONTRACTS3"] or M.book(m) == m["CONTRACTS3"]
