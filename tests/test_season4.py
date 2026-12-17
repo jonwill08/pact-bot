@@ -147,3 +147,25 @@ def test_dump_moves_keeps_contracts4_one_row_per_line():
     assert out.index('"CAPT3"') < out.index('"CONTRACTS4"')
     import json
     assert json.loads(out) == m
+
+
+def test_dump_moves_keeps_free_agents_one_row_per_line():
+    from pactbot.moves import dump_moves
+    m = {"TX": [], "CONTRACTS3": [], "CAPT3": {}, "CONTRACTS4": [],
+         "FREE_AGENTS_NOTE": "Free Agents role, Dec 17.",
+         "FREE_AGENTS": [["AC", "CashoutAC", "Vee's deal ended."], ["Zino", None, ""]]}
+    out = dump_moves(m)
+    assert '\n  ["AC", "CashoutAC", "Vee\'s deal ended."],\n  ["Zino", null, ""]\n ]' in out
+    assert out.index('"CONTRACTS4"') < out.index('"FREE_AGENTS_NOTE"') < out.index('"FREE_AGENTS":')
+    import json
+    assert json.loads(out) == m
+
+
+def test_signing_takes_the_player_off_the_free_agent_list():
+    import datetime as dt
+    from pactbot.moves import apply_move
+    m = {"TX": [], "CAPT3": {}, "CONTRACTS3": [{"team": "Team Tre", "used": 3, "cap": 12, "note": "", "rows": [], "fix": ""}],
+         "FREE_AGENTS": [["AC", "CashoutAC", ""], ["Baron Davis", "GGucci187", ""], ["Zino", None, ""]]}
+    apply_move(m, {"kind": "sign", "team": "Team Tre", "player": "CashoutAC", "years": 1}, "cutcarter", dt.date(2026, 12, 17))
+    apply_move(m, {"kind": "sign", "team": "Team Tre", "player": "Zino", "years": 1, "reserve": True}, "cutcarter", dt.date(2026, 12, 17))
+    assert [r[0] for r in m["FREE_AGENTS"]] == ["Baron Davis"]

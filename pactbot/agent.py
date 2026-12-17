@@ -240,8 +240,8 @@ class Agent:
                                                            "playoffs": {"type": "boolean"}, "lowest": {"type": "boolean"}}, "required": ["stat"]}},
         {"name": "team", "description": "A team's record, standings place, roster, contracts and recent results.",
          "input_schema": {"type": "object", "properties": {"team": {"type": "string", "description": "e.g. 'Team Vee' or 'Vee'"}, "season": {"type": "string"}}, "required": ["team"]}},
-        {"name": "league_info", "description": "League documents: transactions, contract rules, Season 2 team reviews, Season 3 previews, media-day Q&A, awards, standings for any season.",
-         "input_schema": {"type": "object", "properties": {"topic": {"type": "string", "enum": ["transactions", "contract_rules", "season2_reviews", "season3_previews", "media_day", "awards", "standings", "contracts"]},
+        {"name": "league_info", "description": "League documents: transactions, contract rules, Season 2 team reviews, Season 3 previews, media-day Q&A, awards, standings for any season, and the current free agents ([name, gamertag, note]; stats are on the site's Free agents page).",
+         "input_schema": {"type": "object", "properties": {"topic": {"type": "string", "enum": ["transactions", "contract_rules", "season2_reviews", "season3_previews", "media_day", "awards", "standings", "contracts", "free_agents"]},
                                                            "filter": {"type": "string", "description": "Optional team or player name to narrow results"},
                                                            "season": {"type": "string"}}, "required": ["topic"]}},
         {"name": "flag_shot", "description": "A 2K box score in this batch that you can't read, or a duplicate of another shot you already added. Never use it for images that aren't box scores (memes, gifs, chat or site screenshots): ignore those silently. Does not block the other games.",
@@ -457,6 +457,8 @@ class Agent:
                 live = self.live_moves()
                 if live and topic in ("transactions", "contracts"):
                     data = live["TX"] if topic == "transactions" else live["CONTRACTS3"]
+                if topic == "free_agents" and live and "FREE_AGENTS" in live:
+                    data = live["FREE_AGENTS"]
                 if topic == "contracts":
                     # Season 4 sheets are posted team by team; list them next to the Season 3 book.
                     s4 = live.get("CONTRACTS4") if live and "CONTRACTS4" in live else L.raw.get("contracts_s4", [])

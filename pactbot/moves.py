@@ -26,7 +26,7 @@ import datetime as dt
 import json
 import re
 
-KEYS = ("TX", "CONTRACTS3", "CAPT3", "CONTRACTS4")
+KEYS = ("TX", "CONTRACTS3", "CAPT3", "CONTRACTS4", "FREE_AGENTS_NOTE", "FREE_AGENTS")
 GONE = ("Gone", "Cut", "Released")
 KINDS = ("sign", "release", "trade", "contract_change")
 TX_TYPES = {"sign": ("Signed",), "release": ("Released", "Waived", "Cut"), "trade": ("Trade",),
@@ -56,7 +56,7 @@ def dump_moves(m: dict) -> str:
         if k not in m:
             continue
         v = m[k]
-        if k == "TX":
+        if k in ("TX", "FREE_AGENTS"):
             body = "[\n" + ",\n".join("  " + _j(e) for e in v) + "\n ]" if v else "[]"
         elif k in ("CONTRACTS3", "CONTRACTS4"):
             teams = []
@@ -568,6 +568,10 @@ def apply_move(m: dict, mv: dict, approver: str, today: dt.date | None = None) -
         else:
             t["rows"][idx] = row
         touch(mv["team"])
+        # A signed player leaves the free-agent list the site shows (FREE_AGENTS: [name, gamertag, note]).
+        if m.get("FREE_AGENTS"):
+            m["FREE_AGENTS"] = [r for r in m["FREE_AGENTS"]
+                                if not (same_player(r, mv["player"]) or (mv.get("display") and same_player(r, mv["display"])))]
         tx = {"d": d, "team": mv["team"], "type": "Signed", "who": [mv["player"]],
               "note": note or f"{short(mv['team'])} signs {mv['player']} ({deal_text(mv)})."}
     elif k == "release":
