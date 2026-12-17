@@ -59,7 +59,7 @@ def build_context(league: League) -> str:
     out: list[str] = []
     for sk in league.seasons():
         s = league.season(sk)
-        tag = f"SEASON {sk}" + (" (CURRENT)" if sk == cur else f" (final, champion {s.get('champion', '?')})")
+        tag = f"SEASON {sk}" + (" (CURRENT)" if sk == cur else f" ({season_state(s)})")
         out.append(f"\n== {tag} ==")
         out.append("Standings: " + "; ".join(f"{t['team']} {t['w']}-{t['l']} (PF {t['pf']}, PA {t['pa']})" for t in s.get("standings", [])))
         players = [p for p in s.get("players", []) if p["player"] not in hidden]
@@ -217,3 +217,28 @@ class Asker:
         except discord.Forbidden:
             log.warning("No permission to post in #%s (%s). Give the bot's role View Channel, Send Messages "
                         "and Read Message History there.", getattr(msg.channel, "name", "?"), msg.channel.id)
+
+
+def season_champion(s: dict) -> str | None:
+    """The season's champion: the recorded one, else the winner of a decided final series (best of 3)."""
+    if s.get("champion"):
+        return s["champion"]
+    for x in s.get("series") or []:
+        if str(x.get("round", "")).lower().startswith("final"):
+            if (x.get("wa") or 0) >= 2:
+                return x.get("a")
+            if (x.get("wb") or 0) >= 2:
+                return x.get("b")
+    return None
+
+
+def season_state(s: dict) -> str:
+    """Label for a season that isn't the current one."""
+    champ = season_champion(s)
+    if champ:
+        return f"final, champion {champ}"
+    if not s.get("games"):
+        return "not started" if s.get("status") == "not started" else "no games recorded"
+    if any(g.get("playoff") for g in s.get("games", [])) or s.get("series"):
+        return "playoffs in progress"
+    return "final"

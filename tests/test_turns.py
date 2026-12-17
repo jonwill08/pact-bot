@@ -135,5 +135,5 @@ def test_apply_returns_result_instead_of_shared_state(monkeypatch):
     monkeypatch.setattr(ag, "_gh", fake_gh)
     res = asyncio.run(ag.apply({"kind": "add_game", "args": game_for("Z")}, "cut"))
     assert isinstance(res, ApplyResult) and res.game and res.games == [res.game]
-    assert res.message.startswith("Add game 1")
+    assert res.message.startswith("Add game 301")  # first game of an empty Season 3 file is 301
     assert not hasattr(ag, "last_game") and not hasattr(ag, "queued")

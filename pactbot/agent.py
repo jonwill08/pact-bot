@@ -106,6 +106,15 @@ class Turn:
     sweep_skipped: bool = False
 
 
+def next_game_id(games: list, season: str) -> int:
+    """Next game id. Seasons number ids by season: S1 1.., S2 201.., S3 301.., so the first game of an
+    empty season N (N >= 2) is N01 (401 for Season 4). After that, ids continue from the highest one."""
+    if games:
+        return max(g["id"] for g in games) + 1
+    n = int(season) if str(season).isdigit() else 1
+    return n * 100 + 1 if n >= 2 else 1
+
+
 @dataclass
 class ApplyResult:
     message: str
@@ -213,18 +222,18 @@ class Agent:
          "input_schema": {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}},
         {"name": "player", "description": "A player's stats: season averages (any season or all), ranks, awards, draft, and a game-by-game log for one season, plus who he guarded and how they did.",
          "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "Gamertag, nickname or close spelling"},
-                                                           "season": {"type": "string", "description": "1, 2, 3 or 'all'. Default: current."}}, "required": ["name"]}},
+                                                           "season": {"type": "string", "description": "Any season number, or 'all'. Default: current."}}, "required": ["name"]}},
         {"name": "game", "description": "Full box score for a game. Use 'latest' or a label like 'Game 12', 'Final G2', 'Round 2 G1'.",
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "season": {"type": "string"}}, "required": ["label"]}},
         {"name": "games", "description": "List games (label, date, score) for a season, optionally for one team.",
          "input_schema": {"type": "object", "properties": {"season": {"type": "string"}, "team": {"type": "string"}}}},
         {"name": "leaders", "description": "Stat leaders among qualified players. Stats: pts reb ast stl blk to fg tp ft ts gs (Game Score) gsp pie piep mpm drp. "
-                                           "season: a season number (1, 2, 3...), or 'all' for the all-time (career) leaderboard across every season "
+                                           "season: any season number, or 'all' for the all-time (career) leaderboard across every season "
                                            "('career' and 'all-time' also work). Career averages are weighted by games played. "
                                            "The first line of the result says which seasons it covers and the games-played minimum to qualify; repeat that when you report the list. "
                                            "For any all-time, career or 'every season' leaderboard question, use season 'all' and never add seasons up yourself.",
          "input_schema": {"type": "object", "properties": {"stat": {"type": "string"},
-                                                           "season": {"type": "string", "description": "1, 2, 3... or 'all' for career/all-time. Default: current season."},
+                                                           "season": {"type": "string", "description": "Any season number, or 'all' for career/all-time. Default: current season."},
                                                            "n": {"type": "integer"},
                                                            "playoffs": {"type": "boolean"}, "lowest": {"type": "boolean"}}, "required": ["stat"]}},
         {"name": "team", "description": "A team's record, standings place, roster, contracts and recent results.",
@@ -552,12 +561,16 @@ class Agent:
         so a game never creates a second copy of a team in the standings."""
         return canon_team(name, known)
 
-    def _known_teams(self) -> set[str]:
+    def _known_teams_basic(self) -> set[str]:
         known = {sd["team"] for g in self.league.games() for sd in g.get("sides", [])}
         known |= {t["team"] for t in self.league.standings() if t.get("team")}
         return known
 
-    def _normalize_side(self, sd: dict, known: set[str], games: list) -> dict:
+    def _known_teams(self) -> set[str]:
+        # Current season's teams; before it has games, its crews list or the previous season's teams.
+        return (getattr(self.league, 'known_teams', None) or self._known_teams_basic)()
+
+    def _normalize_side(self, sd: dict, known: set[str], games: list, crews: dict | None = None) -> dict:
         team = resolve_team(sd["team"], sd.get("players", []), known, games)
         ps = []
         for p in sd["players"]:
@@ -566,6 +579,10 @@ class Agent:
                 row.update(g="F", note="Graded out", pts=0, reb=0, ast=0, stl=0, blk=0, to=0, fg="0/0", tp="0/0", ft="0/0")
             ps.append(row)
         crew = next((x.get("name") for g in reversed(games) for x in g["sides"] if x["team"] == team and x.get("name")), "")
+        if not crew and crews:
+            crew = crews.get(team, "")
+        if not crew and not games:  # first games of a season: carry the crew name over from earlier seasons
+            crew = getattr(self.league, 'crew_of', lambda t: '')(team)
         return {"team": team, "name": crew or sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps}
 
     async def _commit_games(self, games: list, path: str, cur: dict, message: str) -> None:
@@ -580,8 +597,14 @@ class Agent:
         kind, a = change["kind"], change["args"]
         if kind in ("add_game", "add_games"):
             known = {sd["team"] for g in games for sd in g["sides"]}
+            ref_games = games
+            if not games:
+                # First games of a new season: match team names against the season's crews list
+                # (season_meta.json sN.crews, read below) or the previous season's teams.
+                known = set((getattr(self.league, 'known_teams', None) or self._known_teams_basic)())
+                ref_games = (getattr(self.league, 'reference_games', None) or self.league.games)()
             incoming = [a] if kind == "add_game" else list(a.get("games") or [])
-            next_id = max(g["id"] for g in games) + 1 if games else 1
+            next_id = next_game_id(games, self.league.current)
             incoming, res.skipped = dedupe_games(incoming, games, known)
             res.before = list(games)
             blocked = []
@@ -600,6 +623,8 @@ class Agent:
             except Exception:
                 log.exception("couldn't read season_meta.json")
             sm = meta.get(f"s{self.league.current}") if isinstance(meta, dict) else None
+            if not games and isinstance(sm, dict) and isinstance(sm.get("crews"), dict) and sm["crews"]:
+                known = set(sm["crews"])
             postseason = is_playoffs(sm)
             if meta is None and any(True for _ in incoming):
                 res.message = "Couldn't read season_meta.json, so I can't tell regular season from playoffs. Nothing changed, react again to retry"
@@ -607,7 +632,8 @@ class Agent:
                 return res
             added, po_labels = [], []
             for one in incoming:
-                sides = [self._normalize_side(sd, known, games) for sd in one["sides"]]
+                meta_crews = sm.get("crews") if isinstance(sm, dict) and isinstance(sm.get("crews"), dict) else None
+                sides = [self._normalize_side(sd, known, ref_games, meta_crews) for sd in one["sides"]]
                 for sd in sides:
                     known.add(sd["team"])
                 games.append({"id": next_id, "full": True, "date": one.get("date", ""), "sides": sides})
@@ -920,7 +946,16 @@ class Agent:
         if not queued and not model_flags:
             return ""
         try:
-            existing, known = self.league.games(), self._known_teams()
+            existing, known = (getattr(self.league, 'reference_games', None) or self.league.games)(), self._known_teams()
+            if not self.league.games() and self.gh_token:
+                # New season with no games yet: season_meta.json sN.crews is the team list, if an admin filled it in.
+                try:
+                    meta = json.loads(base64.b64decode((await self._gh("GET", "season_meta.json"))["content"]))
+                    crews = (meta.get(f"s{self.league.current}") or {}).get("crews") if isinstance(meta, dict) else None
+                    if isinstance(crews, dict) and crews:
+                        known = set(crews)
+                except Exception:
+                    log.exception("couldn't read season_meta.json for the season's team list")
         except Exception:
             existing, known = [], set()
         new_names = []

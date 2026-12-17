@@ -320,7 +320,7 @@ def gaps_brief(gaps: dict) -> str:
     lines = ["GAPS TO FILL (from the league site's data):"]
     lines.append("1. Contract rows with no gamertag: " + ("; ".join(
         f"{r['name']} ({r['team']}, {r['deal']})" for r in gaps["null_gamertags"]) or "none"))
-    lines.append("2. Played in Season 3 but not on any roster: " + ("; ".join(
+    lines.append(f"2. Played in Season {gaps.get('season', '3')} but not on any roster: " + ("; ".join(
         f"{u['player']} (played for {', '.join(u['played_for'])})" for u in gaps["unrostered"]) or "none"))
     lines.append("3. Teams whose contracts were never posted: " + ("; ".join(
         f"{t['team']} (roster: {', '.join(t['players'])})" for t in gaps["no_contracts"]) or "none"))
@@ -609,7 +609,7 @@ def build_report(gaps: dict, found: list[dict], scan_info: dict, ex, cands: int,
         g1.append({**r, "findings": fs, "status": "found" if fs else "not found"})
     js["gaps"]["null_gamertags"] = g1
 
-    md += ["## 2. Played in Season 3 but not on any roster", ""]
+    md += [f"## 2. Played in Season {gaps.get('season', '3')} but not on any roster", ""]
     g2 = []
     for u in gaps["unrostered"]:
         tag = _norm(u["player"])

@@ -1,0 +1,136 @@
+"""Season 4 readiness: game ids, known teams before a season starts, season labels, PIE+ baseline."""
+import asyncio
+import base64
+import json
+from types import SimpleNamespace
+
+from pactbot.agent import Agent, next_game_id
+from pactbot.ask import build_context, season_state
+from pactbot.data import League
+
+
+def league(raw):
+    lg = League()
+    lg.raw = raw
+    return lg
+
+
+def side(team, names, pts):
+    return {"team": team, "pts": pts, "players": [
+        {"p": n, "g": "B", "pts": 10, "reb": 1, "ast": 1, "stl": 0, "blk": 0, "to": 1, "fg": "4/8", "tp": "1/3", "ft": "1/2"} for n in names]}
+
+
+S3_GAME = {"id": 301, "full": True, "date": "Nov 29", "playoff": False, "sides": [
+    side("Team Vee", ["v1", "v2", "v3", "v4", "v5"], 50), side("Team Mace", ["m1", "m2", "m3", "m4", "m5"], 50)]}
+
+
+def raw_s4(current="4", s4_games=None, crews=None):
+    s4 = {"games": s4_games or [], "standings": [], "players": [], "po_players": [], "series": [], "status": "not started"}
+    if crews is not None:
+        s4["crews"] = crews
+    return {"current_season": current, "seasons": {
+        "3": {"games": [S3_GAME], "standings": [{"team": "Team Vee", "w": 1, "l": 0, "pf": 50, "pa": 50}, {"team": "Team Mace", "w": 0, "l": 1, "pf": 50, "pa": 50}], "players": [], "po_players": [], "series": [], "status": "in progress"},
+        "4": s4}}
+
+
+def test_next_game_id_follows_the_season_numbering():
+    assert next_game_id([], "4") == 401
+    assert next_game_id([], "2") == 201
+    assert next_game_id([], "1") == 1
+    assert next_game_id([{"id": 401}, {"id": 402}], "4") == 403
+
+
+def test_known_teams_before_season_4_has_games():
+    lg = league(raw_s4())
+    assert lg.known_teams() == {"Team Vee", "Team Mace"}  # previous season's teams
+    assert lg.reference_games() == [S3_GAME]
+    lg = league(raw_s4(crews={"Team New": "Crew", "Team Vee": "Richmond VA"}))
+    assert lg.known_teams() == {"Team New", "Team Vee"}  # the season's own crews list wins
+    assert lg.crew_of("Team Vee") == "Richmond VA"
+
+
+def make_apply(games_file, raw, meta):
+    ag = Agent(SimpleNamespace(user=SimpleNamespace(id=0)), league(raw))
+    ag.gh_token = "x"
+    ag.puts = []
+    enc = lambda o: {"sha": "s", "content": base64.b64encode(json.dumps(o).encode()).decode()}
+
+    async def _gh(method, path, **kw):
+        if method == "GET":
+            return enc(meta if path == "season_meta.json" else games_file)
+        ag.puts.append((path, json.loads(base64.b64decode(kw["json"]["content"]))))
+        return {}
+    ag._gh = _gh
+    return ag
+
+
+def new_game(a="vee", b="Mace"):
+    return {"date": "Jan 5", "sides": [
+        {"team": a, "pts": 55, "crew": "", "players": [dict(p, greyed=False) for p in S3_GAME["sides"][0]["players"]]},
+        {"team": b, "pts": 45, "crew": "", "players": [dict(p, greyed=False) for p in S3_GAME["sides"][1]["players"]]}]}
+
+
+def test_first_season_4_game_is_401_and_teams_match_last_season():
+    ag = make_apply([], raw_s4(), {"s4": {"playoff_ids": [], "crews": {}}})
+    res = asyncio.run(ag.apply({"kind": "add_game", "args": new_game()}, "admin"))
+    assert res.committed and ag.puts[0][0] == "games_s4.json"
+    saved = ag.puts[0][1]
+    assert [g["id"] for g in saved] == [401]
+    assert [sd["team"] for sd in saved[0]["sides"]] == ["Team Vee", "Team Mace"]
+
+
+def test_second_season_4_game_continues_from_401():
+    first = {"id": 401, "full": True, "date": "", "sides": S3_GAME["sides"]}
+    ag = make_apply([first], raw_s4(s4_games=[first]), {"s4": {}})
+    g = new_game()
+    g["sides"][0]["pts"], g["sides"][1]["pts"] = 60, 41
+    asyncio.run(ag.apply({"kind": "add_game", "args": g}, "admin"))
+    assert [x["id"] for x in ag.puts[-1][1]] == [401, 402]
+
+
+def test_season_meta_crews_name_the_teams_for_a_new_season():
+    ag = make_apply([], raw_s4(), {"s4": {"crews": {"Team Vee": "Richmond VA", "Team Mace": "The Akatsuki"}}})
+    asyncio.run(ag.apply({"kind": "add_game", "args": new_game("Vee", "mace")}, "admin"))
+    sides = ag.puts[0][1][0]["sides"]
+    assert [sd["team"] for sd in sides] == ["Team Vee", "Team Mace"]
+    assert [sd["name"] for sd in sides] == ["Richmond VA", "The Akatsuki"]
+
+
+def test_season_labels():
+    assert season_state({"champion": "Team EJ", "games": [1]}) == "final, champion Team EJ"
+    assert season_state({"games": [S3_GAME, {"playoff": True}], "series": [{"round": "Final · x", "a": "Team A", "b": "Team B", "wa": 1, "wb": 1}]}) == "playoffs in progress"
+    assert season_state({"games": [S3_GAME, {"playoff": True}], "series": [{"round": "Final · x", "a": "Team A", "b": "Team B", "wa": 2, "wb": 1}]}) == "final, champion Team A"
+    assert season_state({"games": [], "status": "not started"}) == "not started"
+    assert season_state({"games": [S3_GAME]}) == "final"
+
+
+def test_context_does_not_say_champion_question_mark():
+    raw = raw_s4(current="4")
+    raw["seasons"]["3"]["games"] = [S3_GAME, dict(S3_GAME, id=363, playoff=True)]
+    raw["seasons"]["3"]["series"] = [{"round": "Final · x", "a": "Team Algorithm", "b": "Team Vee", "wa": 1, "wb": 1}]
+    ctx = build_context(league(raw))
+    assert "champion ?" not in ctx
+    assert "SEASON 3 (playoffs in progress)" in ctx
+    assert "SEASON 4 (CURRENT)" in ctx
+
+
+def test_tool_descriptions_do_not_stop_at_season_3():
+    for t in Agent.TOOLS:
+        text = json.dumps(t)
+        assert "1, 2, 3" not in text, t["name"]
+
+
+def test_pie_baseline_for_season_4_borrows_earlier_seasons(monkeypatch):
+    import pactbot.data as data
+    seen = []
+    real = data._slot_base
+
+    def spy(games):
+        seen.append({g["id"] for g in games})
+        return real(games)
+    monkeypatch.setattr(data, "_slot_base", spy)
+    raw = raw_s4(s4_games=[dict(S3_GAME, id=401)])
+    raw["seasons"]["2"] = {"games": [dict(S3_GAME, id=201)], "standings": [], "players": [], "po_players": []}
+    league(raw).career_rows(False)
+    # S4's baseline includes its own game plus every earlier season's games, like compute2.py on the site.
+    assert {201, 301, 401} in seen
