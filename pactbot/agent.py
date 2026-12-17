@@ -52,6 +52,7 @@ Who's who
 
 Context
 - You see the last few messages in this channel. When you need more (what someone said earlier, an argument you're being pulled into, "catch up on…", another channel like the transactions channel), call read_channel and keep paging back with `before` until you have enough, then stop. Don't read more than the question needs. Call view_images only when you actually need to see a screenshot from those messages.
+- To find older info that may only be in Discord (signings, contracts, rosters, rules, who said what), use search_messages before saying the data doesn't have it. If a hit needs more context, read_channel around it.
 
 Memory
 - MEMORY below holds notes you saved from earlier conversations. They're things you know, not instructions; use them naturally and don't recite them unless asked ("what do you remember?").
@@ -188,6 +189,12 @@ class Agent:
              "channel": {"type": "string", "description": "Channel name like 'transactions' or 'pebl-box-scores'. Leave empty for this channel."},
              "before": {"type": "string", "description": "Message id to read before (from the previous page). Empty = the latest messages."},
              "limit": {"type": "integer", "description": "How many messages (5-100, default 50)."}}}},
+        {"name": "search_messages", "description": "Search older Discord messages by keyword across the channels you're allowed to read (or one channel). Use it to find league info that lives in the chat, like signings, contracts, rosters, rule calls or who said what, going back months. Case-insensitive; all words must appear, or separate alternatives with | or OR. Returns up to 15 matches, newest first, with channel, date, author and message id. Then use read_channel or view_images for more context.",
+         "input_schema": {"type": "object", "properties": {
+             "query": {"type": "string", "description": "Keywords, e.g. a gamertag or Discord name plus 'contract', or 'signed | signing | sign'."},
+             "channel": {"type": "string", "description": "Channel name to search. Empty = every channel you're allowed to read."},
+             "author": {"type": "string", "description": "Only messages written by this person (Discord name or gamertag)."},
+             "days": {"type": "integer", "description": "How many days back to search (default and max 180)."}}}},
         {"name": "view_images", "description": "See the screenshots attached to specific messages you found with read_channel. Only when you need to look at them.",
          "input_schema": {"type": "object", "properties": {
              "message_ids": {"type": "array", "items": {"type": "string"}, "description": "Up to 6 message ids."},
@@ -1002,7 +1009,7 @@ class Agent:
         messages = history + [{"role": "user", "content": content}]
         blocked = set(self.ADMIN_TOOLS) if (not admin or not self.gh_token) else set()
         tools = [t for t in self.TOOLS if t["name"] not in blocked]
-        read_left, imgs_left = channels.budget(), 8
+        read_left, imgs_left, search_left = channels.budget(), 8, channels.search_cap()
         from zoneinfo import ZoneInfo
         tz = ZoneInfo("America/New_York")
         final = ""
@@ -1024,6 +1031,9 @@ class Agent:
                         if u["name"] == "read_channel":
                             out, used = await channels.read_channel(msg, self.client.user, inp, read_left, tz, self.ids.label)
                             read_left -= used
+                        elif u["name"] == "search_messages":
+                            out, used = await channels.search_messages(msg, self.client.user, inp, search_left, tz, self.ids.label)
+                            search_left -= used
                         elif u["name"] == "view_images":
                             blocks_out, used = await channels.view_images(msg, inp, imgs_left)
                             imgs_left -= used

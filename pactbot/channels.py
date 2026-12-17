@@ -192,3 +192,306 @@ async def reply_chain(msg: discord.Message, me, tz, lab=None, depth: int = 8) ->
         cur = parent
     out.reverse()
     return out
+
+
+# ---------------- search ----------------
+# Bots can't use Discord's message search, so search_messages scans channel history itself and filters.
+# It looks further back than read_channel (SEARCH_MAX_DAYS, default 180) and fetches at most
+# SEARCH_SCAN_CAP messages (default 3000) from Discord per question, shared across channels.
+# History already fetched is kept in memory per channel, so repeat searches mostly hit the cache.
+
+MAX_HITS = 15
+CACHE_PER_CHANNEL = 20000
+_HIST: dict = {}  # channel id -> _ChanHist
+
+
+def search_days() -> int:
+    return int(os.environ.get("SEARCH_MAX_DAYS", "180") or 180)
+
+
+def search_cap() -> int:
+    return int(os.environ.get("SEARCH_SCAN_CAP", "3000") or 3000)
+
+
+class _ChanHist:
+    def __init__(self):
+        self.msgs: dict = {}            # id -> message
+        self.newest: int | None = None  # newest id fetched (None = nothing fetched yet)
+        self.oldest: int | None = None  # oldest id fetched
+        self.oldest_at = None           # created_at of the oldest fetched message
+        self.reached_start = False      # fetched back to the first message in the channel
+
+
+def clear_cache() -> None:
+    _HIST.clear()
+
+
+def _hist(ch_id: int) -> _ChanHist:
+    h = _HIST.get(ch_id)
+    if h is None:
+        h = _HIST[ch_id] = _ChanHist()
+    return h
+
+
+def parse_query(q: str) -> list[list[str]]:
+    """'a b' -> all words; 'a | b' or 'a OR b' -> any group; "quoted phrase" stays one term."""
+    groups = []
+    for part in re.split(r"\s*\|\s*|\s+or\s+", (q or "").strip(), flags=re.I):
+        terms = [(a or b).strip().lower() for a, b in re.findall(r'"([^"]+)"|(\S+)', part)]
+        terms = [t for t in terms if t]
+        if terms:
+            groups.append(terms)
+    return groups
+
+
+def _visible_text(m, me, lab) -> str:
+    text = m.content or ""
+    for u in getattr(m, "mentions", []) or []:
+        tag = "@PactBot" if me is not None and u == me else f"@{lab(u)}"
+        text = text.replace(f"<@{u.id}>", tag).replace(f"<@!{u.id}>", tag)
+    for e in getattr(m, "embeds", []) or []:
+        for v in (getattr(e, "title", None), getattr(e, "description", None)):
+            if v:
+                text += " " + str(v)
+        for f in getattr(e, "fields", []) or []:
+            text += f" {getattr(f, 'name', '')} {getattr(f, 'value', '')}"
+    for a in getattr(m, "attachments", []) or []:
+        text += " " + (getattr(a, "filename", "") or "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _author_names(u, lab) -> str:
+    names = [getattr(u, a, None) for a in ("display_name", "global_name", "name", "nick")]
+    names.append(lab(u))
+    return " ".join(n for n in names if isinstance(n, str)).lower()
+
+
+def _attachments_note(m) -> str:
+    atts = getattr(m, "attachments", []) or []
+    shots = sum(1 for a in atts if usable_image(getattr(a, "content_type", None), getattr(a, "width", None), getattr(a, "height", None)))
+    other = len(atts) - shots
+    out = []
+    if shots:
+        out.append(f"[{shots} image{'s' if shots > 1 else ''}]")
+    if other:
+        out.append(f"[{other} attachment{'s' if other > 1 else ''}]")
+    return " ".join(out)
+
+
+def _snippet(text: str, terms: list[str], width: int = 220) -> str:
+    if len(text) <= width:
+        return text
+    low = text.lower()
+    pos = [low.find(t) for t in terms if low.find(t) >= 0]
+    start = max(0, (min(pos) if pos else 0) - 60)
+    end = min(len(text), start + width)
+    return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
+
+def _can_see(msg, ch) -> bool:
+    if ch.id == msg.channel.id:
+        return True
+    member = msg.author if isinstance(msg.author, discord.Member) else (msg.guild.get_member(msg.author.id) if msg.guild else None)
+    try:
+        return member is None or bool(ch.permissions_for(member).read_messages)
+    except Exception:
+        return True
+
+
+def _allowed_here(msg, ch) -> bool:
+    current = ch.id == msg.channel.id
+    if channel_allowed(getattr(ch, "name", ""), ch.id, current):
+        return True
+    parent = getattr(ch, "parent", None)  # a thread inside an allowed channel
+    return parent is not None and channel_allowed(getattr(parent, "name", ""), parent.id, False)
+
+
+async def _search_channels(msg, name: str) -> tuple[list, str | None]:
+    """Channels to search, or an error for the model."""
+    key = (name or "").strip().lower().lstrip("#")
+    if key and key not in ("all", "everywhere", "any"):
+        ch = await find_channel(msg, name)
+        if ch is None:
+            return [], f"No channel called {name!r}."
+        if not _allowed_here(msg, ch):
+            return [], f"#{ch.name} isn't on my reading list, so I won't search it."
+        if not _can_see(msg, ch):
+            return [], f"{msg.author.display_name} can't see #{ch.name}, so I won't search it for them."
+        return [ch], None
+    out, seen = [], set()
+    guild = msg.guild
+    cands = [msg.channel]
+    if guild is not None:
+        cands += list(guild.text_channels) + list(getattr(guild, "threads", []))
+    for ch in cands:
+        if ch.id in seen or not hasattr(ch, "history"):
+            continue
+        seen.add(ch.id)
+        if _allowed_here(msg, ch) and _can_see(msg, ch):
+            out.append(ch)
+    return out, None
+
+
+def _remember(h: _ChanHist, m) -> None:
+    h.msgs[m.id] = m
+    if h.newest is None or m.id > h.newest:
+        h.newest = m.id
+    if h.oldest is None or m.id < h.oldest:
+        h.oldest, h.oldest_at = m.id, m.created_at
+
+
+def _trim(h: _ChanHist) -> None:
+    if len(h.msgs) > CACHE_PER_CHANNEL:
+        keep = sorted(h.msgs)[-CACHE_PER_CHANNEL:]
+        h.msgs = {k: h.msgs[k] for k in keep}
+        h.oldest = keep[0]
+        h.oldest_at = h.msgs[keep[0]].created_at
+        h.reached_start = False
+
+
+def _covered(h: _ChanHist, cutoff) -> bool:
+    return h.reached_start or (h.oldest_at is not None and h.oldest_at < cutoff)
+
+
+async def _catch_up(ch, h: _ChanHist, n: int) -> tuple[int, str | None]:
+    """Fetch messages posted since the last search (oldest first from the cached newest, so no gaps)."""
+    try:
+        got = [m async for m in ch.history(limit=n, after=discord.Object(id=h.newest), oldest_first=True)]
+    except discord.Forbidden:
+        return 0, f"no permission to read #{ch.name}"
+    except discord.HTTPException as e:
+        return 0, f"couldn't read #{ch.name} ({e.status})"
+    for m in got:
+        h.msgs[m.id] = m
+        if m.id > h.newest:
+            h.newest = m.id
+    return len(got), None
+
+
+async def _fetch_older(ch, h: _ChanHist, n: int) -> tuple[int, str | None]:
+    before = discord.Object(id=h.oldest) if h.oldest is not None else None
+    got = []
+    try:
+        async for m in ch.history(limit=n, before=before):
+            got.append(m)
+    except discord.Forbidden:
+        return 0, f"no permission to read #{ch.name}"
+    except discord.HTTPException as e:
+        return 0, f"couldn't read #{ch.name} ({e.status})"
+    for m in got:
+        _remember(h, m)
+    if len(got) < n:
+        h.reached_start = True
+    _trim(h)
+    return len(got), None
+
+
+async def search_messages(msg, me, args: dict, left: int, tz, lab=None) -> tuple[str, int]:
+    """Search Discord history for keywords. Returns (text for the model, messages fetched from Discord)."""
+    lab = lab or (lambda u: getattr(u, "display_name", "?"))
+    query = str(args.get("query") or "").strip()
+    groups = parse_query(query)
+    author = str(args.get("author") or "").strip().lstrip("@").lower()
+    if not groups and not author:
+        return "Give me something to search for (query keywords, or an author).", 0
+    chans, err = await _search_channels(msg, str(args.get("channel") or ""))
+    if err:
+        return err, 0
+    if not chans:
+        return "No channels I'm allowed to search.", 0
+    days = search_days()
+    try:
+        if args.get("days") not in (None, ""):
+            days = max(1, min(days, int(float(args["days"]))))
+    except (TypeError, ValueError):
+        pass
+    cutoff = msg.created_at - dt.timedelta(days=days)
+    budget = max(0, left)
+    fetched_total = 0
+    notes: list[str] = []
+    failed: set = set()
+
+    # 1) catch up on messages posted since the last search
+    for ch in chans:
+        h = _hist(ch.id)
+        if h.newest is None or budget <= 0:
+            continue
+        n, e = await _catch_up(ch, h, min(budget, 1000))
+        fetched_total += n
+        budget -= n
+        if e:
+            notes.append(e)
+            failed.add(ch.id)
+
+    # 2) page further back, round-robin across channels so one busy channel can't eat the whole scan
+    open_ = {ch.id for ch in chans if ch.id not in failed and not _covered(_hist(ch.id), cutoff)}
+    while budget > 0 and open_:
+        for ch in chans:
+            if ch.id not in open_ or budget <= 0:
+                continue
+            h = _hist(ch.id)
+            n, e = await _fetch_older(ch, h, min(100, budget))
+            fetched_total += n
+            budget -= n
+            if e:
+                notes.append(e)
+                failed.add(ch.id)
+                open_.discard(ch.id)
+            elif _covered(h, cutoff):
+                open_.discard(ch.id)
+
+    # 3) filter
+    hits = []
+    checked = 0
+    incomplete = []
+    oldest_seen = None
+    for ch in chans:
+        h = _hist(ch.id)
+        in_range = [m for m in h.msgs.values() if m.created_at >= cutoff and m.id != msg.id]
+        checked += len(in_range)
+        if ch.id not in failed and not _covered(h, cutoff):
+            incomplete.append(ch)
+            if h.oldest_at is not None:
+                oldest_seen = h.oldest_at if oldest_seen is None else min(oldest_seen, h.oldest_at)
+        for m in in_range:
+            text = _visible_text(m, me, lab)
+            who = _author_names(m.author, lab)
+            if author and author not in who:
+                continue
+            hay = (text + " " + who).lower()
+            if groups and not any(all(t in hay for t in g) for g in groups):
+                continue
+            hits.append((m.created_at, m.id, ch, m, text))
+    hits.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+    names = ", ".join(f"#{getattr(c, 'name', '?')}" for c in chans)
+    what = f'"{query}"' if query else ""
+    if author:
+        what += (" by " if what else "messages by ") + f'"{args.get("author")}"'
+    head = f"Search {what} in {names}, last {days} days: "
+    out = []
+    if hits:
+        out.append(head + f"{len(hits)} match{'es' if len(hits) != 1 else ''}, newest first" +
+                   (f" (showing the {MAX_HITS} newest; narrow the query, channel or days for the rest)" if len(hits) > MAX_HITS else "") + ".")
+        all_terms = [t for g in groups for t in g]
+        for _, _, ch, m, text in hits[:MAX_HITS]:
+            label = "PactBot (you)" if me is not None and m.author == me else lab(m.author)
+            when = m.created_at.astimezone(tz).strftime("%b %d %Y %I:%M%p").replace(" 0", " ")
+            body = _snippet(text, all_terms) or "(no text)"
+            extra = _attachments_note(m)
+            out.append(f"[#{ch.name} {m.id}] {when} ET {label}: {body}" + (f" {extra}" if extra else ""))
+        if any(_attachments_note(m) for *_, m, _ in hits[:MAX_HITS]):
+            out.append("(Images: view_images with the message id and its channel.)")
+        out.append("(Context around a hit: read_channel with that channel and before=<an id slightly newer than the hit>; the hit is then on that page.)")
+    else:
+        out.append(head + "no matches.")
+    out.append(f"(Checked {checked} messages; fetched {fetched_total} from Discord this call.)")
+    if incomplete:
+        inc = ", ".join(f"#{c.name}" for c in incomplete)
+        back = f" Only got back to {oldest_seen.astimezone(tz).strftime('%b %d %Y')} there." if oldest_seen else " Nothing fetched there yet."
+        why = "the scan limit for this question was reached" if budget <= 0 else "the scan stopped"
+        out.append(f"(Scan cap: not fully searched back {days} days in {inc} because {why}.{back} "
+                   "Older messages there could still match. A later search continues further back from the cache.)")
+    if notes:
+        out.append("(" + "; ".join(dict.fromkeys(notes)) + ")")
+    return "\n".join(out), fetched_total
