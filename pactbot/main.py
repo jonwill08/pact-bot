@@ -51,10 +51,24 @@ async def run() -> None:
     else:
         log.info("@mention answers off (set XAI_API_KEY (or ANTHROPIC_API_KEY with AI_PROVIDER=anthropic) and ALLOWED_USERNAMES or ALLOWED_USER_IDS to turn on)")
 
+    watcher = None
+    if asker.enabled:
+        from .transactions import Watcher, setup as tx_setup, watching
+        watcher = Watcher(asker.agent, asker.ok)
+        tx_setup(tree, guild, watcher)
+        log.info("#transactions watcher %s", "on" if watching() else "off (TRANSACTIONS_WATCH=0)")
+
     @client.event
     async def on_message(message: discord.Message):
-        if asker.enabled:
-            await asker.handle(message)
+        if not asker.enabled:
+            return
+        if watcher is not None:
+            try:
+                if await watcher.on_message(message):
+                    return
+            except Exception:
+                log.exception("transactions watcher failed")
+        await asker.handle(message)
 
     @client.event
     async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
