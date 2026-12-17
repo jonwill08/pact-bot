@@ -515,7 +515,7 @@ def warnings(mv: dict, m: dict, league_raw: dict | None = None, today: dt.date |
                                   ("starters", 3, "{t} would have {n} guaranteed starters (max 3)"),
                                   ("ntc", 2, "{t} would have {n} no-trade clauses (max 2)"),
                                   ("team_options", 1, "{t} would have {n} team options (max 1)"),
-                                  ("players", 6, "{t} would have {n} players on the sheet (max 6)")):
+                                  ("players", 8, "{t} would have {n} players on the sheet, not counting the captain (max 8)")):
                 n = la[key]
                 if n > mx and n > lb[key]:
                     out.append(text.format(t=t, n=n, mx=mx))
