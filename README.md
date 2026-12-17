@@ -262,8 +262,8 @@ no Members intent is needed.
 
 Limits: edited or deleted posts aren't re-read; a move the model misreads still needs an admin to catch it before ✅;
 token counts use the years left on the sheet (the posted "used" number is only updated when it already matched the
-sheet); everything targets the Season 3 sheets (`CONTRACTS3`), which are the current contracts until a Season 4 sheet
-exists.
+sheet); move tools target the Season 3 sheets (`CONTRACTS3`). Season 4 sheets that teams have posted live in `CONTRACTS4`
+(`contracts_s4` in league.json); the `team` and `league_info` tools show them next to the Season 3 book.
 
 ## Recaps and the weekly digest
 

@@ -26,7 +26,7 @@ import datetime as dt
 import json
 import re
 
-KEYS = ("TX", "CONTRACTS3", "CAPT3")
+KEYS = ("TX", "CONTRACTS3", "CAPT3", "CONTRACTS4")
 GONE = ("Gone", "Cut", "Released")
 KINDS = ("sign", "release", "trade", "contract_change")
 TX_TYPES = {"sign": ("Signed",), "release": ("Released", "Waived", "Cut"), "trade": ("Trade",),
@@ -58,7 +58,7 @@ def dump_moves(m: dict) -> str:
         v = m[k]
         if k == "TX":
             body = "[\n" + ",\n".join("  " + _j(e) for e in v) + "\n ]" if v else "[]"
-        elif k == "CONTRACTS3":
+        elif k in ("CONTRACTS3", "CONTRACTS4"):
             teams = []
             for t in v:
                 fields = []

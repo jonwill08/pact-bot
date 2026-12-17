@@ -134,3 +134,16 @@ def test_pie_baseline_for_season_4_borrows_earlier_seasons(monkeypatch):
     league(raw).career_rows(False)
     # S4's baseline includes its own game plus every earlier season's games, like compute2.py on the site.
     assert {201, 301, 401} in seen
+
+
+def test_dump_moves_keeps_contracts4_one_row_per_line():
+    from pactbot.moves import dump_moves
+    m = {"TX": [], "CONTRACTS3": [], "CAPT3": {},
+         "CONTRACTS4": [{"team": "Team Cut", "used": 9, "cap": 12, "note": "posted", "rows": [
+             ["jolo117", "jolo117", "4 yrs (2 left)", "2 yrs", "ok", ""],
+             ["steez!", "Steezonaut", "4 yrs + player option (3 left)", "3 yrs", "ok", ""]], "fix": ""}]}
+    out = dump_moves(m)
+    assert '\n   ["jolo117", "jolo117", "4 yrs (2 left)", "2 yrs", "ok", ""],\n' in out
+    assert out.index('"CAPT3"') < out.index('"CONTRACTS4"')
+    import json
+    assert json.loads(out) == m

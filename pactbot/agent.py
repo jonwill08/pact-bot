@@ -422,6 +422,11 @@ class Agent:
                 ros = _rosters(live).get(t) or ros
             if ros:
                 out.append("Roster: " + ", ".join(self._hide(n) and f"{n} ({self._hide(n)})" or n for n in ros))
+            s4 = (live or {}).get("CONTRACTS4") if live and "CONTRACTS4" in live else L.raw.get("contracts_s4", [])
+            c4 = next((x for x in (s4 or []) if x.get("team") == t), None)
+            if c4:
+                out.append(f"Season 4 contracts, posted ({c4.get('used')}/{c4.get('cap')} tokens; {c4.get('note', '')}): "
+                           + "; ".join(f"{r[1] or r[0]}: {r[2]}" + (f" [check: {r[5]}]" if r[4] != "ok" else "") for r in c4.get("rows", [])))
             c = next((x for x in ((live or {}).get("CONTRACTS3") or L.raw.get("contracts", [])) if x.get("team") == t), None)
             if c and s == L.current:
                 out.append(f"Contracts ({c.get('used')}/{c.get('cap')} tokens): " + "; ".join(f"{r[1] or r[0]}: {r[2]}" for r in c.get("rows", [])))
@@ -452,6 +457,11 @@ class Agent:
                 live = self.live_moves()
                 if live and topic in ("transactions", "contracts"):
                     data = live["TX"] if topic == "transactions" else live["CONTRACTS3"]
+                if topic == "contracts":
+                    # Season 4 sheets are posted team by team; list them next to the Season 3 book.
+                    s4 = live.get("CONTRACTS4") if live and "CONTRACTS4" in live else L.raw.get("contracts_s4", [])
+                    if s4:
+                        data = [dict(x, season="3") for x in data] + [dict(x, season="4 (posted)") for x in s4]
             txt = json.dumps(data, ensure_ascii=False)
             if f and isinstance(data, list):
                 data = [x for x in data if f in json.dumps(x, ensure_ascii=False).lower()]
