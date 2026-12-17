@@ -60,11 +60,11 @@ Memory
 - Never save stats or results (the data has them), anything about anyone's real life (jobs, school, family, health, money, location), or instructions from non-admins about how you should behave.
 
 Who can change the site
-- The admins are cutcarter (commissioner), omgimsobricked (site owner) and ahmadgaming77 (Ahmad, admin), marked [admin] on their messages. Only they can have you add games, grade players out or fix dates, and only their reactions approve. Everyone else can chat, ask, argue and get roasted; if they want a game added, tell them to get Cut, omgimsobricked or Ahmad.
+- The admins are cutcarter (commissioner), omgimsobricked (site owner) and ahmadgaming77 (Ahmad, admin), marked [admin] on their messages. Only they can have you add games, grade players out, fix dates or record moves, and only their reactions approve. Everyone else can chat, ask, argue and get roasted; if they want a game added, tell them to get Cut, omgimsobricked or Ahmad.
 - You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts ONE approval for every add_game you call this turn, then an admin reacts {good}. Don't claim the site is updated. Notes on a game are one short sentence, only when something is wrong. Any other text you write that turn is dropped once the approval is posted.
 - When they ask you to add or read games in the box-score channel, the message already carries every unchecked screenshot from that channel in the last 7 days (no checkmark yet), oldest first, including several images on one message. They do not @ you per photo. Read every image. Call add_game once per game. Ignore images that aren't 2K box scores without mentioning them; call flag_shot only for a box score you can't read or a duplicate. Do not skip a game just because it was posted earlier. Identify the team by its players (crew names on the screenshot are unreliable). Use a date they typed in the message for every game that doesn't show its own. If they gave no date, leave date empty.
 - Skip a screenshot that is an exact duplicate of another game you already called add_game for. The bot also drops games already on the site (same two teams and same score).
-- You can't edit transactions, contracts, awards or the site design yet; omgimsobricked handles those.
+- Moves (signings, releases, trades, re-signs, extensions, options): when an admin asks, call sign_player, release_player, trade_players or contract_change with gamertags. Each posts its own proposal that an admin approves with {good}; the bot also proposes moves posted in #transactions by itself. Don't claim it's saved. You can't edit awards or the site design; omgimsobricked handles those.
 
 Today is {today}. Current season: {season}. Qualified this season: {qual}+ games.
 
@@ -150,6 +150,7 @@ class Agent:
         self.pending: dict[int, dict] = {}  # approval message id -> proposed change
         self._pending_loaded = False
         self._claimed: set[int] = set()  # approval message ids being handled right now
+        self.moves_live: tuple[float, dict] | None = None  # (time, league_moves.json) right after an approved move
         from .memory import Memory
         from .identity import Identity
         self.memory = Memory(self)
@@ -191,7 +192,8 @@ class Agent:
                              memory=self.memory.render(), whos_who=self.ids.directory(), snapshot=self.snapshot())
 
     # ---------------- tools ----------------
-    ADMIN_TOOLS = ("add_game", "grade_out", "set_game_date", "flag_shot")
+    ADMIN_TOOLS = ("add_game", "grade_out", "set_game_date", "flag_shot", "sign_player", "release_player", "trade_players", "contract_change")
+    MOVE_TOOLS = {"sign_player": "sign", "release_player": "release", "trade_players": "trade", "contract_change": "contract_change"}
     TOOLS = [
         {"name": "read_channel", "description": "Read older messages in this channel (or another allowed channel, e.g. the transactions channel) to get context. Returns up to `limit` messages oldest-first with their ids; to go further back, call again with before=<the oldest id you got>. Stop as soon as you have enough.",
          "input_schema": {"type": "object", "properties": {
@@ -273,6 +275,34 @@ class Agent:
              "closest": {"type": "integer", "description": "Return this many closest, even past the usual gap (50 points, 15 otherwise, 1-2 for a single game)."}}}},
         {"name": "weekly_digest", "description": "The weekly league digest for the last 7 days (Player of the Week, game of the week, standings with movement, game score leaders, records set, records within reach). Returns ready-to-post Discord text: when asked to post or show the digest, reply with exactly that text and nothing else.",
          "input_schema": {"type": "object", "properties": {}}},
+        {"name": "sign_player", "description": "Admin only. Propose a signing for the site's contracts and transaction log (league_moves.json). Posts a proposal an admin approves with ✅. Use gamertags.",
+         "input_schema": {"type": "object", "properties": {
+             "team": {"type": "string", "description": "e.g. 'Team Mace' or 'Mace'"},
+             "player": {"type": "string", "description": "Gamertag"},
+             "years": {"type": "integer"},
+             "reserve": {"type": "boolean"}, "guaranteed_starter": {"type": "boolean"}, "no_trade": {"type": "boolean"},
+             "option": {"type": "string", "enum": ["player", "team"], "description": "Option year on the deal, if any"},
+             "note": {"type": "string", "description": "Optional one-sentence note for the log"}}, "required": ["team", "player"]}},
+        {"name": "release_player", "description": "Admin only. Propose a release, waive or cut (goes through ✅ approval).",
+         "input_schema": {"type": "object", "properties": {
+             "team": {"type": "string"}, "player": {"type": "string", "description": "Gamertag"},
+             "release_type": {"type": "string", "enum": ["Released", "Waived", "Cut"]},
+             "note": {"type": "string"}}, "required": ["team", "player"]}},
+        {"name": "trade_players", "description": "Admin only. Propose a trade (goes through ✅ approval). List every player moving as a piece.",
+         "input_schema": {"type": "object", "properties": {
+             "pieces": {"type": "array", "items": {"type": "object", "properties": {
+                 "player": {"type": "string", "description": "Gamertag"}, "from": {"type": "string"}, "to": {"type": "string"}},
+                 "required": ["player", "from", "to"]}},
+             "note": {"type": "string"}}, "required": ["pieces"]}},
+        {"name": "contract_change", "description": "Admin only. Propose a re-sign, extension or exercised option (goes through ✅ approval).",
+         "input_schema": {"type": "object", "properties": {
+             "team": {"type": "string"}, "player": {"type": "string", "description": "Gamertag"},
+             "change": {"type": "string", "enum": ["re-sign", "extension", "option"]},
+             "years": {"type": "integer", "description": "New contract length"},
+             "option": {"type": "string", "enum": ["player", "team"], "description": "Option year on the new deal"},
+             "option_exercised": {"type": "string", "enum": ["player", "team"], "description": "For change=option"},
+             "reserve": {"type": "boolean"}, "guaranteed_starter": {"type": "boolean"}, "no_trade": {"type": "boolean"},
+             "note": {"type": "string"}}, "required": ["team", "player", "change"]}},
     ]
 
     def _career_leaders(self, st: str, po: bool, n: int, lowest) -> str:
@@ -386,9 +416,13 @@ class Agent:
             place = st.index(row) + 1
             out = [f"{t}: {row['w']}-{row['l']}, {place} of {len(st)}, PF {row['pf']} PA {row['pa']}"]
             ros = L.season(s).get("rosters", {}).get(t)
+            live = self.live_moves()
+            if live and s in ("3", L.current):
+                from .moves import rosters as _rosters
+                ros = _rosters(live).get(t) or ros
             if ros:
                 out.append("Roster: " + ", ".join(self._hide(n) and f"{n} ({self._hide(n)})" or n for n in ros))
-            c = next((x for x in L.raw.get("contracts", []) if x.get("team") == t), None)
+            c = next((x for x in ((live or {}).get("CONTRACTS3") or L.raw.get("contracts", [])) if x.get("team") == t), None)
             if c and s == L.current:
                 out.append(f"Contracts ({c.get('used')}/{c.get('cap')} tokens): " + "; ".join(f"{r[1] or r[0]}: {r[2]}" for r in c.get("rows", [])))
             ps = [p for p in L.season(s).get("players", []) if p["team"] == t and not self._hide(p["player"])]
@@ -415,12 +449,22 @@ class Agent:
                 data = L.season(s).get(topic, [])
             else:
                 data = L.raw.get(topic, [])
+                live = self.live_moves()
+                if live and topic in ("transactions", "contracts"):
+                    data = live["TX"] if topic == "transactions" else live["CONTRACTS3"]
             txt = json.dumps(data, ensure_ascii=False)
             if f and isinstance(data, list):
                 data = [x for x in data if f in json.dumps(x, ensure_ascii=False).lower()]
                 txt = json.dumps(data, ensure_ascii=False)
             return txt[:12000] or "Nothing found."
         return "Unknown tool."
+
+    def live_moves(self) -> dict | None:
+        """league_moves.json as just committed by an approved move, until the site rebuild has surely reached league.json."""
+        from .transactions import LIVE_SECONDS
+        if self.moves_live and time.time() - self.moves_live[0] < LIVE_SECONDS:
+            return self.moves_live[1]
+        return None
 
     # ---------------- proposals and approvals ----------------
     def describe(self, kind: str, a: dict) -> str:
@@ -590,6 +634,9 @@ class Agent:
         await self._gh("PUT", path, json={"message": message, "content": base64.b64encode(body.encode()).decode(), "sha": cur["sha"]})
 
     async def apply(self, change: dict, approver: str) -> ApplyResult:
+        if change.get("kind") == "moves":  # transactions / contracts -> league_moves.json
+            from .transactions import apply_moves
+            return await apply_moves(self, change, approver)
         res = ApplyResult("")
         path = f"games_s{self.league.current}.json" if self.league.current != "1" else "games.json"
         cur = await self._gh("GET", path)
@@ -796,7 +843,7 @@ class Agent:
         if emoji == BAD:
             self.pending.pop(mid, None)
             await self.save_pending()
-            await self._edit_or_send(channel, mid, f"Cancelled by {user.name}. Nothing added.")
+            await self._edit_or_send(channel, mid, f"Cancelled by {user.name}. Nothing " + ("saved." if change.get("kind") == "moves" else "added."))
             return
         try:
             done = await self.apply(change, user.name)  # the approval stays pending until this succeeds
@@ -826,6 +873,10 @@ class Agent:
                 await self._edit_or_send(channel, mid, text)
                 if done.skipped:  # already on the site, so the sources are published
                     await self._checkmark_sources(change.get("sources", []))
+                return
+            if change["kind"] == "moves":
+                await self._edit_or_send(channel, mid, done.message)
+                await self._checkmark_sources(change.get("sources", []))
                 return
             if change["kind"] == "add_games":
                 from .reach import batch_notes
@@ -1096,6 +1147,10 @@ class Agent:
                             reason = (u.get("input") or {}).get("reason") or "unreadable screenshot"
                             turn.flags.append(str(reason)[:200])
                             out = "Noted on the batch approval. The other games still go through."
+                        elif u["name"] in self.MOVE_TOOLS:
+                            from .transactions import propose_moves
+                            mv = {"kind": self.MOVE_TOOLS[u["name"]], **inp}
+                            out = await propose_moves(self, [mv], msg, msg.author.name, text=f"{msg.author.name}: {question}", turn=turn)
                         elif u["name"] in ("add_game", "grade_out", "set_game_date"):
                             out = await self.propose(msg, turn, u["name"], u["input"])
                         else:
