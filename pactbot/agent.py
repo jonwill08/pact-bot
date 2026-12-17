@@ -605,14 +605,20 @@ class Agent:
         so a game never creates a second copy of a team in the standings."""
         return canon_team(name, known)
 
+    def _recording(self) -> str:
+        """Season new games are written to: league.json recording_season, else current_season."""
+        return str(getattr(self.league, 'recording', None) or self.league.current)
+
     def _known_teams_basic(self) -> set[str]:
-        known = {sd["team"] for g in self.league.games() for sd in g.get("sides", [])}
-        known |= {t["team"] for t in self.league.standings() if t.get("team")}
+        rec = getattr(self.league, 'recording', self.league.current)
+        known = {sd["team"] for g in self.league.games(rec) for sd in g.get("sides", [])}
+        known |= {t["team"] for t in self.league.standings(rec) if t.get("team")}
         return known
 
     def _known_teams(self) -> set[str]:
         # Current season's teams; before it has games, its crews list or the previous season's teams.
-        return (getattr(self.league, 'known_teams', None) or self._known_teams_basic)()
+        fn = getattr(self.league, 'known_teams', None)
+        return fn(self._recording()) if fn else self._known_teams_basic()
 
     def _normalize_side(self, sd: dict, known: set[str], games: list, crews: dict | None = None) -> dict:
         team = resolve_team(sd["team"], sd.get("players", []), known, games)
@@ -626,7 +632,8 @@ class Agent:
         if not crew and crews:
             crew = crews.get(team, "")
         if not crew and not games:  # first games of a season: carry the crew name over from earlier seasons
-            crew = getattr(self.league, 'crew_of', lambda t: '')(team)
+            crew_of = getattr(self.league, 'crew_of', None)
+            crew = crew_of(team, self._recording()) if crew_of else ''
         return {"team": team, "name": crew or sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps}
 
     async def _commit_games(self, games: list, path: str, cur: dict, message: str) -> None:
@@ -638,7 +645,7 @@ class Agent:
             from .transactions import apply_moves
             return await apply_moves(self, change, approver)
         res = ApplyResult("")
-        path = f"games_s{self.league.current}.json" if self.league.current != "1" else "games.json"
+        path = f"games_s{self._recording()}.json" if self._recording() != "1" else "games.json"
         cur = await self._gh("GET", path)
         games = json.loads(base64.b64decode(cur["content"]))
         kind, a = change["kind"], change["args"]
@@ -648,10 +655,12 @@ class Agent:
             if not games:
                 # First games of a new season: match team names against the season's crews list
                 # (season_meta.json sN.crews, read below) or the previous season's teams.
-                known = set((getattr(self.league, 'known_teams', None) or self._known_teams_basic)())
-                ref_games = (getattr(self.league, 'reference_games', None) or self.league.games)()
+                kt = getattr(self.league, 'known_teams', None)
+                known = set(kt(self._recording()) if kt else self._known_teams_basic())
+                rg = getattr(self.league, 'reference_games', None)
+                ref_games = rg(self._recording()) if rg else self.league.games(self._recording())
             incoming = [a] if kind == "add_game" else list(a.get("games") or [])
-            next_id = next_game_id(games, self.league.current)
+            next_id = next_game_id(games, self._recording())
             incoming, res.skipped = dedupe_games(incoming, games, known)
             res.before = list(games)
             blocked = []
@@ -669,7 +678,7 @@ class Agent:
                 meta = json.loads(base64.b64decode(meta_cur["content"]))
             except Exception:
                 log.exception("couldn't read season_meta.json")
-            sm = meta.get(f"s{self.league.current}") if isinstance(meta, dict) else None
+            sm = meta.get(f"s{self._recording()}") if isinstance(meta, dict) else None
             if not games and isinstance(sm, dict) and isinstance(sm.get("crews"), dict) and sm["crews"]:
                 known = set(sm["crews"])
             postseason = is_playoffs(sm)
@@ -721,7 +730,7 @@ class Agent:
                 res.keep_pending = True
                 return res
             # A season missing from a readable file just has no playoff ids.
-            season_meta = meta.get(f"s{self.league.current}") if isinstance(meta, dict) else None
+            season_meta = meta.get(f"s{self._recording()}") if isinstance(meta, dict) else None
             hits = find_labeled(games, season_meta, a["label"])
             if not hits:
                 res.message = f"Couldn't find {a['label']}."
@@ -997,12 +1006,14 @@ class Agent:
         if not queued and not model_flags:
             return ""
         try:
-            existing, known = (getattr(self.league, 'reference_games', None) or self.league.games)(), self._known_teams()
-            if not self.league.games() and self.gh_token:
+            rg = getattr(self.league, 'reference_games', None)
+            existing = rg(self._recording()) if rg else self.league.games(self._recording())
+            known = self._known_teams()
+            if not self.league.games(self._recording()) and self.gh_token:
                 # New season with no games yet: season_meta.json sN.crews is the team list, if an admin filled it in.
                 try:
                     meta = json.loads(base64.b64decode((await self._gh("GET", "season_meta.json"))["content"]))
-                    crews = (meta.get(f"s{self.league.current}") or {}).get("crews") if isinstance(meta, dict) else None
+                    crews = (meta.get(f"s{self._recording()}") or {}).get("crews") if isinstance(meta, dict) else None
                     if isinstance(crews, dict) and crews:
                         known = set(crews)
                 except Exception:
