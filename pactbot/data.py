@@ -66,6 +66,17 @@ class League:
     def current(self) -> str:
         return str(self.raw.get("current_season", "1"))
 
+    @property
+    def recording(self) -> str:
+        """Season new games are written to (games_s<recording_season>.json).
+
+        league.json "recording_season" when the site publishes it, otherwise "current_season".
+        Display (labels, standings, leaders, rosters, prompts) keeps using "current_season", which is
+        the newest season with games; during an offseason the two differ.
+        """
+        v = self.raw.get("recording_season")
+        return str(v) if v not in (None, "") else self.current
+
     def season(self, s: str | int | None = None) -> dict:
         # A current season the export doesn't list yet reads as an empty season instead of raising.
         return self.raw["seasons"].get(str(s or self.current)) or {}
