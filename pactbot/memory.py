@@ -59,7 +59,7 @@ def forget_note(notes: list[dict], ref: str, by: str, admin: bool) -> tuple[list
         return notes, "No note matches that."
     allowed = [n for n in hits if admin or n.get("by", "").lower() == by.lower()]
     if not allowed:
-        return notes, "Only cutcarter, omgimsobricked or whoever saved that note can make me forget it."
+        return notes, "Only an admin (cutcarter, omgimsobricked or ahmadgaming77) or whoever saved that note can make me forget it."
     ids = {n["id"] for n in allowed}
     return [n for n in notes if n["id"] not in ids], "Forgot " + ", ".join(f"#{i}" for i in sorted(ids)) + "."
 
