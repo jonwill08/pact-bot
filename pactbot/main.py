@@ -63,6 +63,8 @@ async def run() -> None:
 
     from .agent import today_et
     from .digest import build_digest
+    from . import find_missing
+    find_missing.setup(tree, league, guild, asker)
 
     @tree.command(name="digest", description="Preview this week's league digest (only you see it)", guild=guild)
     async def digest_cmd(interaction: discord.Interaction):
