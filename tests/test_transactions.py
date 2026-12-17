@@ -513,19 +513,20 @@ def test_cost_estimate():
     assert abs(T.estimate_cost(1_000_000, 100_000) - 4.5) < 1e-9
 
 
-def test_roster_limit_is_8_not_counting_the_captain():
-    # Jon confirmed the max roster is 8; the written rule does not count the captain.
+def test_roster_limit_is_6_not_counting_the_captain():
+    # From Season 4 the max roster is 6 (admin ruling Dec 17, matching every posted Season 4 sheet);
+    # the written rule does not count the captain.
     m = sample()
     vee = rows_of(m, "Team Vee")
     base = M.limits(M.team_obj(m, "Team Vee"), m["CAPT3"].get("Team Vee"))["players"]
-    for i in range(8 - base):
+    for i in range(6 - base):
         vee.append([f"P{i}", f"Extra{i}", "1 yr", "1 yr", "ok", ""])
-    assert M.limits(M.team_obj(m, "Team Vee"), m["CAPT3"].get("Team Vee"))["players"] == 8
+    assert M.limits(M.team_obj(m, "Team Vee"), m["CAPT3"].get("Team Vee"))["players"] == 6
     w = M.warnings({"kind": "sign", "team": "Team Vee", "player": "GGucci187", "years": 1}, m, LEAGUE_RAW, TODAY)
-    assert any("not counting the captain (max 8)" in x for x in w), w
-    seven = sample()
-    v2 = rows_of(seven, "Team Vee")
-    for i in range(7 - base):
+    assert any("not counting the captain (max 6)" in x for x in w), w
+    five = sample()
+    v2 = rows_of(five, "Team Vee")
+    for i in range(5 - base):
         v2.append([f"Q{i}", f"Extra{i}", "1 yr", "1 yr", "ok", ""])
-    w = M.warnings({"kind": "sign", "team": "Team Vee", "player": "GGucci187", "years": 1}, seven, LEAGUE_RAW, TODAY)
-    assert not any("players on the sheet" in x for x in w), w  # 8 players is allowed now
+    w = M.warnings({"kind": "sign", "team": "Team Vee", "player": "GGucci187", "years": 1}, five, LEAGUE_RAW, TODAY)
+    assert not any("players on the sheet" in x for x in w), w  # 6 players is allowed
