@@ -26,7 +26,7 @@ import datetime as dt
 import json
 import re
 
-KEYS = ("TX", "CONTRACTS3", "CAPT3")
+KEYS = ("TX", "CONTRACTS3", "CONTRACTS4", "CAPT3")
 GONE = ("Gone", "Cut", "Released")
 KINDS = ("sign", "release", "trade", "contract_change")
 TX_TYPES = {"sign": ("Signed",), "release": ("Released", "Waived", "Cut"), "trade": ("Trade",),
@@ -37,6 +37,17 @@ DUP_DAYS = 10  # a matching log entry within this many days counts as the same m
 
 class MovesMissing(Exception):
     """league_moves.json isn't on pact-stats main yet (the data-move PR isn't merged)."""
+
+
+def book_key(m: dict) -> str:
+    """The current contract book: CONTRACTS4 once the Season 4 rollover is written, otherwise CONTRACTS3.
+    CONTRACTS3 stays the Season 3 record, so moves made after the rollover go to CONTRACTS4."""
+    c4 = m.get("CONTRACTS4")
+    return "CONTRACTS4" if isinstance(c4, list) and c4 else "CONTRACTS3"
+
+
+def book(m: dict) -> list:
+    return m.get(book_key(m)) or []
 
 
 MISSING_TEXT = ("league_moves.json isn't on the site repo yet (the pact-stats data-move PR, which moves transactions "
@@ -58,7 +69,7 @@ def dump_moves(m: dict) -> str:
         v = m[k]
         if k == "TX":
             body = "[\n" + ",\n".join("  " + _j(e) for e in v) + "\n ]" if v else "[]"
-        elif k == "CONTRACTS3":
+        elif k in ("CONTRACTS3", "CONTRACTS4"):
             teams = []
             for t in v:
                 fields = []
@@ -97,7 +108,7 @@ def short(team: str) -> str:
 
 
 def teams(m: dict) -> list[str]:
-    return [t["team"] for t in m.get("CONTRACTS3", [])]
+    return [t["team"] for t in book(m)]
 
 
 def canon_team(name, m: dict) -> str | None:
@@ -119,7 +130,7 @@ def canon_team(name, m: dict) -> str | None:
 
 
 def team_obj(m: dict, team: str) -> dict | None:
-    return next((t for t in m.get("CONTRACTS3", []) if t["team"] == team), None)
+    return next((t for t in book(m) if t["team"] == team), None)
 
 
 def active(row: list) -> bool:
@@ -137,7 +148,7 @@ def same_player(row: list, player: str) -> bool:
 
 def find_active(m: dict, player: str, team: str | None = None) -> list[tuple[dict, int]]:
     out = []
-    for t in m.get("CONTRACTS3", []):
+    for t in book(m):
         if team and t["team"] != team:
             continue
         for i, r in enumerate(t.get("rows", [])):
@@ -149,7 +160,7 @@ def find_active(m: dict, player: str, team: str | None = None) -> list[tuple[dic
 def known_gamertags(m: dict, league_raw: dict | None = None) -> dict:
     """normalized -> gamertag, from contract rows, captains and every player in league.json."""
     out = {}
-    for t in m.get("CONTRACTS3", []):
+    for t in book(m):
         for r in t.get("rows", []):
             if r[1]:
                 out.setdefault(norm(r[1]), r[1])
@@ -307,7 +318,7 @@ def canon_move(mv: dict, m: dict, tags: dict | None = None) -> dict:
         hit = tags.get(norm(n))
         if hit:
             return hit
-        for t in m.get("CONTRACTS3", []):  # a display name on a sheet ("Bru") with its gamertag
+        for t in book(m):  # a display name on a sheet ("Bru") with its gamertag
             for r in t.get("rows", []):
                 if r[1] and norm(r[0]) == norm(n):
                     return r[1]
@@ -466,7 +477,7 @@ def warnings(mv: dict, m: dict, league_raw: dict | None = None, today: dt.date |
         for t, _ in find_active(m, p):
             if t["team"] != mv.get("team"):
                 out.append(f"{p} is still under contract with {t['team']} on the site")
-        if not mv.get("reserve") and norm(p) not in played and not any(same_player(r, p) for t in m["CONTRACTS3"] for r in t["rows"]):
+        if not mv.get("reserve") and norm(p) not in played and not any(same_player(r, p) for t in m[book_key(m)] for r in t["rows"]):
             out.append(f"{p} looks new to the league (no box scores): new players signed right away must be on a reserve deal")
     if k in ("sign", "contract_change") and p:
         if mv.get("option") == "player" and norm(p) not in winners:
@@ -542,7 +553,7 @@ def apply_move(m: dict, mv: dict, approver: str, today: dt.date | None = None) -
     caps = m.get("CAPT3") or {}
     why = mv.get("uncertain") or ""
     note = (mv.get("note") or "").strip()
-    snapshot = {t["team"]: tokens_used(t, caps.get(t["team"])) for t in m.get("CONTRACTS3", [])}
+    snapshot = {t["team"]: tokens_used(t, caps.get(t["team"])) for t in book(m)}
 
     def touch(team):
         t = team_obj(m, team)
@@ -553,7 +564,7 @@ def apply_move(m: dict, mv: dict, approver: str, today: dt.date | None = None) -
         t = team_obj(m, team)
         if t is None:
             t = {"team": team, "used": None, "cap": 12, "note": f"added by PactBot {d}", "rows": [], "fix": ""}
-            m["CONTRACTS3"].append(t)
+            m[book_key(m)].append(t)
         return t
 
     if k == "sign":
@@ -681,7 +692,7 @@ def apply_all(m: dict, moves: list[dict], approver: str, today: dt.date | None =
 def rosters(m: dict) -> dict:
     """Team -> current roster, the same rule export_bot.py uses (captain first)."""
     out = {}
-    for t in m.get("CONTRACTS3", []):
+    for t in book(m):
         names = [r[1] for r in t.get("rows", []) if r[1] and not str(r[0]).startswith(GONE)]
         cap = (m.get("CAPT3") or {}).get(t["team"])
         out[t["team"]] = ([cap] if cap and cap not in names else []) + names

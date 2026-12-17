@@ -155,7 +155,7 @@ def league_brief(m: dict | None, directory: str = "") -> str:
     out = []
     if m:
         caps = m.get("CAPT3") or {}
-        for t in m.get("CONTRACTS3", []):
+        for t in M.book(m):
             rows = [f"{r[0]}={r[1] or '?'} ({r[2]})" for r in t.get("rows", []) if M.active(r)]
             out.append(f"{t['team']} (captain {caps.get(t['team'], '?')}): " + "; ".join(rows))
     if directory:

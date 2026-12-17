@@ -417,12 +417,13 @@ class Agent:
             out = [f"{t}: {row['w']}-{row['l']}, {place} of {len(st)}, PF {row['pf']} PA {row['pa']}"]
             ros = L.season(s).get("rosters", {}).get(t)
             live = self.live_moves()
+            from . import moves
             if live and s in ("3", L.current):
                 from .moves import rosters as _rosters
                 ros = _rosters(live).get(t) or ros
             if ros:
                 out.append("Roster: " + ", ".join(self._hide(n) and f"{n} ({self._hide(n)})" or n for n in ros))
-            c = next((x for x in ((live or {}).get("CONTRACTS3") or L.raw.get("contracts", [])) if x.get("team") == t), None)
+            c = next((x for x in ((moves.book(live) if live else None) or L.raw.get("contracts", [])) if x.get("team") == t), None)
             if c and s == L.current:
                 out.append(f"Contracts ({c.get('used')}/{c.get('cap')} tokens): " + "; ".join(f"{r[1] or r[0]}: {r[2]}" for r in c.get("rows", [])))
             ps = [p for p in L.season(s).get("players", []) if p["team"] == t and not self._hide(p["player"])]
@@ -450,8 +451,9 @@ class Agent:
             else:
                 data = L.raw.get(topic, [])
                 live = self.live_moves()
+                from . import moves
                 if live and topic in ("transactions", "contracts"):
-                    data = live["TX"] if topic == "transactions" else live["CONTRACTS3"]
+                    data = live["TX"] if topic == "transactions" else moves.book(live)
             txt = json.dumps(data, ensure_ascii=False)
             if f and isinstance(data, list):
                 data = [x for x in data if f in json.dumps(x, ensure_ascii=False).lower()]
