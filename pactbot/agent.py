@@ -128,6 +128,8 @@ class ApplyResult:
     committed: bool = False                      # True only when a commit to GitHub happened
     before: list = field(default_factory=list)   # the current season's games as fetched, before this publish added any
     keep_pending: bool = False                   # nothing changed, but keep the approval open so a re-react retries
+    preview: str = ""
+    reapprove: bool = False                      # facts changed: replace the preview and wait for a fresh ✅
 
     def __str__(self) -> str:
         return self.message
@@ -974,6 +976,47 @@ class Agent:
         await self._edit_or_send(channel, message_id, approval_text(games, change["args"].get("flags"), known_players=set(self.league.all_players())))
         return True
 
+    async def replace_move_preview(self, channel, mid, old, new, preview):
+        """Caller claims mid. A Discord reaction identifies a message, never its revision."""
+        try:
+            posted = await channel.send(preview, allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            log.warning("Could not send replacement transaction preview")
+            # Preserve the original terms on screen if the new message could not be delivered.
+            await self.alert(StateError("preview_delivery_failed", self.STATE_PATH, op="replace preview"))
+            return False
+
+        # Publish the new mapping in one conditional write. Neither ID can accept
+        # a reaction during the swap. Never attach revised terms to the old ID.
+        saved = False
+        async with self._pending_lock:
+            try:
+                cur = await self.state.read(self.STATE_PATH)
+                disk = self._decode_pending(cur.data)
+                if (self.pending.get(mid) == old and disk.get(mid) == old
+                        and posted.id not in disk and posted.id not in self.pending):
+                    del disk[mid]
+                    disk[posted.id] = new
+                    await self.state.write(self.STATE_PATH, {str(k): v for k, v in disk.items()},
+                                           "PactBot replace transaction preview", cur.sha)
+                    self.pending.pop(mid, None)
+                    self._pending_base.pop(mid, None)
+                    self.pending[posted.id] = new
+                    self._pending_base[posted.id] = self._fingerprint(new)
+                    saved = True
+            except StateError as exc:
+                await self.alert(exc)
+        if not saved:
+            await self._edit_or_send(channel, posted.id, self.UNTRACKED)
+            return False
+        await self._edit_or_send(channel, mid, f"Superseded. Review the new proposal (message {posted.id}).")
+        try:
+            await posted.add_reaction(GOOD)
+            await posted.add_reaction(BAD)
+        except discord.HTTPException:
+            log.warning("Could not seed reactions on the new approval")
+        return True
+
     async def _checkmark_sources(self, sources: list) -> None:
         for ch_id, msg_id in sources:
             try:
@@ -1039,7 +1082,8 @@ class Agent:
                                "Nothing changed and it's still open. React ✅ again later.", allowed_mentions=none)
             return
         try:
-            done = await self.apply(change, user.name)  # the approval stays pending until this succeeds
+            candidate = copy.deepcopy(change) if change.get("kind") == "moves" else change
+            done = await self.apply(candidate, user.name)  # the approval stays pending until this succeeds
         except ApplyBlocked as e:
             log.warning("publish blocked: %s", e)
             await channel.send(f"Not published: {e}. Nothing changed. Drop that game with its number emoji "
@@ -1053,6 +1097,9 @@ class Agent:
                                f"React ✅ again to retry.", allowed_mentions=none)
             return
         if done.keep_pending:  # e.g. season_meta.json unreadable: nothing changed, ✅ again retries
+            if done.reapprove:
+                await self.replace_move_preview(channel, mid, change, candidate, done.preview)
+                return
             await channel.send(f"{done.message}.", allowed_mentions=none)
             return
         # From here on the outcome is decided: remove the approval before anything else can fail.

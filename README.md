@@ -213,9 +213,11 @@ How it works:
    NTC / team-option / roster-size limits, the player still under contract elsewhere, and possible duplicates of a move
    already in `league_moves.json`. Warnings never block.
 5. An admin (ALLOWED_USERNAMES / ALLOWED_USER_IDS) reacts ✅ to save or ❌ to discard. To fix it first, an admin
-   **replies to the proposal** with the correction ("it's 2 years", "drop 2", "the team is Vee") and the bot rewrites
-   the same message.
-6. On ✅ the bot commits one change to `league_moves.json`: a TX entry per move plus the contract rows (the old team keeps
+   **replies to the proposal** with the correction ("it's 2 years", "drop 2", "the team is Vee") and the bot posts
+   a new approval. Only the replacement message can approve the revised terms.
+6. On ✅ the bot reloads the sheet and checks each move in order, including on a 409/422 retry.
+   Changed terms, limits or warnings require a new message and a fresh approval. A failed replacement
+   never attaches revised terms to the old message. Warnings remain advisory. If unchanged, the bot commits one change to `league_moves.json`: a TX entry per move plus the contract rows (the old team keeps
    a Gone/Cut/Released row, the new team gets the row). It edits the proposal with a link to the commit and puts ✅ on
    the original post. A proposal can't be applied twice: the approval is claimed while it runs, applied proposal ids are
    kept in `tx_applied.json` in private state, and an identical log entry is never added again.
