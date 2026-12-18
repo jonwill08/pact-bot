@@ -388,6 +388,7 @@ def test_check_commits_tx_and_contract_row_and_links_the_commit():
     assert ag.live_moves() is not None  # answers use the new data before league.json rebuilds
     # the same approval coming back (e.g. pending restored after a restart) is not applied twice
     ag.pending[mid] = change
+    ag._completed.clear()  # as after a restart: only the content checks against the site remain
     asyncio.run(react(ag, mid, "✅"))
     assert len(ag.puts) == 1 and "Already saved" in chan.edits[-1]
 
@@ -407,6 +408,7 @@ def test_exact_entry_already_logged_is_not_committed_even_without_ledger():
     asyncio.run(react(ag, mid, "✅"))
     ag.kv.clear()  # ledger lost
     ag.pending[mid] = change
+    ag._completed.clear()  # as after a restart: only the content checks against the site remain
     asyncio.run(react(ag, mid, "✅"))
     assert len(ag.puts) == 1 and "Already on the site" in chan.edits[-1]
 

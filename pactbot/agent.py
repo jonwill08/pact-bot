@@ -156,7 +156,10 @@ class Agent:
         self._state_sha: dict[str, str | None] = {}  # path -> sha last read or written (None = verified absent)
         self._alerted: dict[tuple, float] = {}
         self._pending_lock = asyncio.Lock()  # one pending.json load/save at a time in this process
-        self._pending_base: set[int] = set()  # approval ids as of the last successful load/save (3-way merge base)
+        self._pending_base: dict[int, str] = {}  # id -> content fingerprint as last loaded/written (merge base)
+        self._pending_conflicts: set[int] = set()  # ids whose local edit lost to a change made elsewhere
+        self._completed: set[int] = set()  # approvals published here; never applied or adopted again
+        self._clear_tasks: set = set()
         self._claimed: set[int] = set()  # approval message ids being handled right now
         self.moves_live: tuple[float, dict] | None = None  # (time, league_moves.json) right after an approved move
         from .memory import Memory
@@ -608,19 +611,41 @@ class Agent:
             raise StateError("malformed", self.STATE_PATH) from None
         return out
 
-    def _merge_pending(self, saved: dict[int, dict]) -> None:
-        """Three-way merge of the saved approvals into memory, against the ids as of our last sync:
-        - in memory, in base, gone from storage -> resolved elsewhere: drop it here too
-        - in memory, not in base               -> new here: keep
-        - in storage, not in memory or base    -> new elsewhere: adopt
-        - in base, gone from memory            -> resolved here: stays gone (never resurrected)"""
-        base = self._pending_base
+    @staticmethod
+    def _fingerprint(entry: dict) -> str:
+        """Content identity of an approval as stored (tuples and lists compare equal)."""
+        return json.dumps(entry, sort_keys=True, ensure_ascii=False, default=str)
+
+    def _merge_pending(self, saved: dict[int, dict]) -> set[int]:
+        """Three-way merge of the saved approvals into memory, against what we last wrote or loaded (ids and
+        contents). Returns the ids whose local edit lost to a different change made elsewhere.
+        - same in storage and base, any local state        -> local wins (edit, resolution or nothing)
+        - changed in storage, unchanged here                -> take storage's version (an edit elsewhere)
+        - changed in storage and changed here differently   -> conflict: storage wins, the local edit is rejected
+        - gone from storage, still here (was in base)       -> resolved elsewhere: drop (a local edit is a conflict)
+        - gone here (was in base)                           -> resolved here: stays gone, never resurrected
+        - not in base: new here -> keep; new elsewhere -> adopt
+        Approvals completed here are never adopted back."""
+        base, fp, conflicts = self._pending_base, self._fingerprint, set()
         for k in list(self.pending):
-            if k in base and k not in saved:
+            if k not in base:
+                continue  # new here
+            local, b = fp(self.pending[k]), base[k]
+            if k not in saved:
+                if local != b:
+                    conflicts.add(k)
                 self.pending.pop(k, None)
+                continue
+            remote = fp(saved[k])
+            if remote == b or remote == local:
+                continue  # unchanged elsewhere (or the same change): keep ours
+            if local != b:
+                conflicts.add(k)
+            self.pending[k] = saved[k]
         for k, v in saved.items():
-            if k not in self.pending and k not in base:
+            if k not in self.pending and k not in base and k not in self._completed:
                 self.pending[k] = v
+        return conflicts
 
     async def _load_pending_locked(self) -> bool:
         if self._pending_loaded:
@@ -631,7 +656,7 @@ class Agent:
             await self.alert(e)
             return False
         self._merge_pending(saved)
-        self._pending_base = set(saved)
+        self._pending_base = {k: self._fingerprint(v) for k, v in saved.items()}
         self._pending_loaded = True
         return True
 
@@ -652,12 +677,14 @@ class Agent:
             for attempt in range(3):
                 try:
                     cur = await self.state.read(self.STATE_PATH)
-                    self._merge_pending(self._decode_pending(cur.data))
+                    self._pending_conflicts |= self._merge_pending(self._decode_pending(cur.data))
+                    for k in self._completed:  # finished here: must not be written back even if merged in
+                        self.pending.pop(k, None)
                     body = {str(k): v for k, v in self.pending.items()}  # snapshot built inside the lock, per try
                     await self.state.write(self.STATE_PATH, body, "PactBot pending approvals", cur.sha)
                     # The base is what was written, not what's in memory now: changes made while the write was
                     # in flight are still unsaved and get picked up by the next save.
-                    self._pending_base = {int(k) for k in body}
+                    self._pending_base = {int(k): self._fingerprint(v) for k, v in body.items()}
                     return True
                 except StateError as e:
                     if e.kind == "conflict" and attempt < 2:
@@ -680,7 +707,8 @@ class Agent:
     UNTRACKED = ("Couldn't record this approval (private bot storage is unavailable), so it's cancelled and "
                  "reactions here do nothing. Nothing changed. Ask again once storage is back.")
 
-    NOT_SAVED = "Couldn't save that change (private bot storage is unavailable), so the approval is unchanged. Try again later."
+    NOT_SAVED = ("Couldn't save that change (private bot storage is unavailable, or the approval was changed "
+                 "somewhere else first), so it wasn't applied. Check the approval and try again.")
 
     async def update_pending(self, mid: int, entry: dict | None) -> bool:
         """Replace (or with None, resolve) an approval and save. If the save fails the old entry is put back, so
@@ -690,12 +718,44 @@ class Agent:
             self.pending.pop(mid, None)
         else:
             self.pending[mid] = entry
+        self._pending_conflicts.discard(mid)
         if await self.save_pending():
+            if mid in self._pending_conflicts:  # changed elsewhere first: their version is kept, ours rejected
+                self._pending_conflicts.discard(mid)
+                return False
             return True
         if old is not None:
             self.pending[mid] = old
         else:
             self.pending.pop(mid, None)
+        return False
+
+    CLEAR_RETRY = (30, 60, 120, 300, 600, 1200)  # seconds between retries to clear a published approval
+
+    async def _finish_pending(self, mid: int, kind: str) -> None:
+        """A published approval: never apply it again in this process, and clear it from storage. If that save
+        fails, alert admins and keep retrying in the background. After a restart before it clears, a replayed ✅
+        is still stopped by the content checks against the site (tx_applied ids and identical log entries for
+        moves, games already on the site), so the published change can't be added twice."""
+        self._completed.add(mid)
+        self.pending.pop(mid, None)
+        if await self.save_pending():
+            return
+        await self.alert(StateError("published_but_not_cleared", self.STATE_PATH, op=f"clear approved {kind}"))
+        try:
+            t = asyncio.get_running_loop().create_task(self._retry_clear(mid))
+            self._clear_tasks.add(t)
+            t.add_done_callback(self._clear_tasks.discard)
+        except RuntimeError:
+            pass
+
+    async def _retry_clear(self, mid: int) -> bool:
+        for wait in self.CLEAR_RETRY:
+            await asyncio.sleep(wait)
+            if await self.save_pending():
+                log.info("published approval cleared from storage after a retry")
+                return True
+        log.warning("published approval still not cleared from storage; it stays blocked in this process")
         return False
 
     async def register_pending(self, posted, entry: dict) -> bool:
@@ -924,7 +984,7 @@ class Agent:
 
     async def on_reaction(self, payload: discord.RawReactionActionEvent, allowed) -> None:
         mid = payload.message_id
-        if payload.user_id == self.client.user.id or mid in self._claimed:
+        if payload.user_id == self.client.user.id or mid in self._claimed or mid in self._completed:
             return
         if mid not in self.pending:
             await self.load_pending()
@@ -965,7 +1025,7 @@ class Agent:
     async def _decide(self, mid: int, emoji: str, user, channel) -> None:
         none = discord.AllowedMentions.none()
         change = self.pending.get(mid)
-        if not change:
+        if not change or mid in self._completed:
             return
         if emoji == BAD:
             if not await self.update_pending(mid, None):
@@ -996,8 +1056,7 @@ class Agent:
             await channel.send(f"{done.message}.", allowed_mentions=none)
             return
         # From here on the outcome is decided: remove the approval before anything else can fail.
-        self.pending.pop(mid, None)
-        await self.save_pending()
+        await self._finish_pending(mid, change.get("kind", "?"))
         try:
             if not done.committed:
                 text = done.message

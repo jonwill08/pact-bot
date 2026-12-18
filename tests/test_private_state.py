@@ -5,6 +5,7 @@ and fake Discord objects. No network, no real state.
 """
 import asyncio
 import base64
+import copy
 import datetime as dt
 import json
 import sys
@@ -675,3 +676,102 @@ def test_cancel_and_drop_that_cannot_be_saved_leave_the_approval_unchanged():
     ag.state.down = ""
     run(ag._decide(55, "\u274c", SimpleNamespace(name="admin"), chan))  # works once storage is back
     assert 55 not in ag.pending and "55" not in ag.state.files["pending.json"][0]
+
+
+# ------------------------------------------------------------ content-aware merge and post-publish clearing (review 2)
+
+from pactbot.agent import ApplyResult  # noqa: E402
+
+
+def two_writers(files):
+    """Our agent plus a handle to mutate 'storage' as another writer would."""
+    ag = agent(FakeGitHub())
+    ag.state = MemoryState(files)
+    assert run(ag.load_pending())
+    return ag, ag.state
+
+
+def external_write(st, path, data):
+    st.n += 1
+    st.files[path] = (copy.deepcopy(data), f"ext{st.n}")
+
+
+
+def test_edit_made_elsewhere_survives_an_unrelated_local_save():
+    """Reviewer repro: a corrected entry must not revert when we remove a different approval."""
+    ag, st = two_writers({"pending.json": {"111": E("old"), "222": E("b")}})
+    external_write(st, "pending.json", {"111": E("corrected"), "222": E("b")})
+    ag.pending.pop(222)
+    assert run(ag.save_pending())
+    assert st.files["pending.json"][0] == {"111": E("corrected")}
+    assert ag.pending[111]["args"]["pid"] == "corrected"
+
+
+def test_conflicting_edits_keep_storage_version_and_reject_the_local_edit():
+    ag, st = two_writers({"pending.json": {"111": E("old")}})
+    external_write(st, "pending.json", {"111": E("theirs")})
+    ok = run(ag.update_pending(111, E("ours")))
+    assert ok is False
+    assert st.files["pending.json"][0]["111"]["args"]["pid"] == "theirs"
+    assert ag.pending[111]["args"]["pid"] == "theirs"
+    # a later edit made on top of their version goes through
+    assert run(ag.update_pending(111, E("ours-on-top"))) is True
+    assert st.files["pending.json"][0]["111"]["args"]["pid"] == "ours-on-top"
+
+
+def test_same_edit_on_both_sides_is_not_a_conflict():
+    ag, st = two_writers({"pending.json": {"111": E("old")}})
+    external_write(st, "pending.json", {"111": E("same")})
+    assert run(ag.update_pending(111, E("same"))) is True
+
+
+def test_local_edit_of_an_approval_resolved_elsewhere_is_rejected():
+    ag, st = two_writers({"pending.json": {"111": E("old"), "222": E("b")}})
+    external_write(st, "pending.json", {"222": E("b")})
+    assert run(ag.update_pending(111, E("ours"))) is False
+    assert 111 not in ag.pending and set(st.files["pending.json"][0]) == {"222"}
+
+
+def test_resolved_here_stays_resolved_even_if_edited_elsewhere():
+    ag, st = two_writers({"pending.json": {"111": E("old"), "222": E("b")}})
+    external_write(st, "pending.json", {"111": E("edited"), "222": E("b")})
+    assert run(ag.update_pending(111, None)) is True
+    assert set(st.files["pending.json"][0]) == {"222"}
+
+
+def test_failed_clear_after_publish_alerts_blocks_replay_and_retries(monkeypatch):
+    monkeypatch.setenv("ADMIN_ALERT_CHANNEL_ID", "4242")
+    ag, st = two_writers({"pending.json": {"55": E("m"), "66": E("other")}})
+    calls = []
+
+    async def apply(change, who):
+        calls.append(change)
+        st.down = "server_error"  # storage fails right after the commit landed
+        return ApplyResult("✅ Saved", committed=True)
+    ag.apply = apply
+    ag.CLEAR_RETRY = (0, 0)
+    chan = Chan()
+
+    async def scenario():
+        await ag._decide(55, "\u2705", SimpleNamespace(name="admin"), chan)
+        assert 55 in ag._completed and 55 not in ag.pending
+        await ag._decide(55, "\u2705", SimpleNamespace(name="admin"), chan)  # replayed ✅ in this process
+        assert len(calls) == 1
+        assert "55" in st.files["pending.json"][0]  # still stored: not cleared yet
+        st.down = ""
+        await asyncio.gather(*list(ag._clear_tasks))  # the background retry
+    run(scenario())
+    assert set(st.files["pending.json"][0]) == {"66"}
+    assert any("published_but_not_cleared" in m for m in ag.client.chan.sent)
+    for leak in (TOKEN, PRIVATE, "\"pid\""):
+        assert all(leak not in m for m in ag.client.chan.sent)
+
+
+def test_completed_approval_is_not_adopted_back_from_storage():
+    ag, st = two_writers({"pending.json": {"55": E("m")}})
+    ag._completed.add(55)
+    ag.pending.pop(55)
+    ag._pending_base = {}  # worst case: storage looks like it was added elsewhere
+    ag.pending[77] = E("new")
+    assert run(ag.save_pending())
+    assert set(st.files["pending.json"][0]) == {"77"} and 55 not in ag.pending
