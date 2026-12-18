@@ -17,6 +17,7 @@ from pactbot import moves as M  # noqa: E402
 from pactbot import transactions as T  # noqa: E402
 from pactbot import llm  # noqa: E402
 from pactbot.agent import Agent  # noqa: E402
+from state_fakes import MemoryState  # noqa: E402
 
 FIX = Path(__file__).resolve().parent / "fixtures" / "league_moves.json"
 TODAY = dt.date(2026, 12, 17)
@@ -266,6 +267,7 @@ def make(data=None, missing=False):
                              all_players=lambda: [p["player"] for p in LEAGUE_RAW["seasons"]["3"]["players"]])
     ag = Agent(Client(chan), league)
     ag.gh_token = "x"
+    ag.state = MemoryState()
     files = {"moves": M.dump_moves(data if data is not None else sample())}
     state: dict = {}
     ag.puts = []
@@ -289,10 +291,10 @@ def make(data=None, missing=False):
         state[path] = copy.deepcopy(data)
         return True
 
-    async def noop(*a, **k):
-        return None
-    ag._gh, ag.get_state, ag.put_state, ag.save_pending, ag.load_pending = _gh, get_state, put_state, noop, noop
-    ag.files, ag.state = files, state
+    async def ok(*a, **k):
+        return True
+    ag._gh, ag.get_state, ag.put_state, ag.save_pending, ag.load_pending = _gh, get_state, put_state, ok, ok
+    ag.files, ag.kv = files, state
     return ag, chan
 
 
@@ -403,7 +405,7 @@ def test_exact_entry_already_logged_is_not_committed_even_without_ledger():
     ag, chan, w, mid = _proposed()
     change = copy.deepcopy(ag.pending[mid])
     asyncio.run(react(ag, mid, "✅"))
-    ag.state.clear()  # ledger lost
+    ag.kv.clear()  # ledger lost
     ag.pending[mid] = change
     asyncio.run(react(ag, mid, "✅"))
     assert len(ag.puts) == 1 and "Already on the site" in chan.edits[-1]

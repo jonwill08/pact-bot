@@ -287,12 +287,17 @@ the file is missing. Anything else (missing settings, 401, 403, missing repo or 
 timeouts, malformed JSON) is an error: what's already loaded stays as it is, nothing is overwritten, and whatever
 depends on it pauses until storage is back:
 
-- pending approvals still work in memory but aren't saved;
+- no new proposal is posted, and one whose save fails is withdrawn (its message says so), so an approval that
+  isn't saved can never be applied; ✅ is refused, and ❌, corrections and `drop N` leave the approval unchanged
+  until they can be saved. Saves are serialized and merge concurrent changes from other writers without bringing
+  back resolved approvals;
 - remember/forget and link/unlink are refused;
 - an approved move stays pending (✅ again later) if the applied-id list can't be read;
 - `/backfill-transactions` and the weekly digest skip rather than risk duplicates.
 
-Game and transaction commits to the site repo (`GITHUB_REPO` / `GITHUB_TOKEN`) are unchanged.
+Game and transaction commits to the site repo (`GITHUB_REPO` / `GITHUB_TOKEN`) are unchanged. Storage sits behind
+`StateBackend` in `pactbot/state.py` (read / conditional write with a version token / verify), so a private
+database backend can replace the GitHub one without changing this failure handling.
 
 ## Recaps and the weekly digest
 

@@ -19,6 +19,7 @@ import logging
 import os
 import time
 from dataclasses import dataclass
+from typing import Protocol
 
 import httpx
 
@@ -47,8 +48,28 @@ class StateError(Exception):
 @dataclass
 class Read:
     data: dict
-    sha: str | None      # None when the file is verifiably absent
+    sha: str | None      # opaque version token of what was read; None when verifiably absent
     absent: bool
+
+
+class StateBackend(Protocol):
+    """What the bot needs from private storage. StateStore (private GitHub repo) is one implementation; a
+    database backend (e.g. private Postgres tables) can replace it as long as it keeps these semantics:
+
+    - read(key) -> Read. Read({}, None, True) only for a verified-missing key; any failure raises StateError.
+    - write(key, data, message, version) replaces the value only if it is still at `version` (None = must not
+      exist yet) and returns the new version token, or raises StateError("conflict") if someone else wrote first.
+    - verify() raises StateError unless the destination is reachable, private and initialized.
+    - configured is False when settings are missing; nothing then falls back to public storage.
+    """
+
+    configured: bool
+
+    async def verify(self) -> None: ...
+
+    async def read(self, path: str) -> Read: ...
+
+    async def write(self, path: str, data: dict, message: str, sha: str | None) -> str | None: ...
 
 
 def _kind_for(status: int) -> str:

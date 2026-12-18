@@ -24,6 +24,7 @@ Optional env:
 from __future__ import annotations
 
 import base64
+import copy
 import datetime as dt
 import json
 import logging
@@ -317,6 +318,9 @@ def prepare(agent, raw_moves: list[dict], m: dict | None) -> tuple[list[dict], l
 async def post_proposal(agent, moves: list[dict], warns: list[list[str]], *, reply_to=None, channel=None, source=None,
                         text: str = "", author: str = "", when: str = "", by: str = "", header: str = "Transaction"):
     """Post the proposal (reply, thread, or plain message) and register it as a pending approval. Returns the message."""
+    if not await agent.approvals_durable():
+        log.warning("proposal not posted: private storage unavailable")
+        return None
     st = _store(agent)
     link = jump(getattr(getattr(source, "guild", None), "id", None), source.channel.id, source.id) if source is not None and reply_to is None else ""
     body = proposal_text(moves, warns, link, missing=st.missing, header=header)
@@ -341,12 +345,12 @@ async def post_proposal(agent, moves: list[dict], warns: list[list[str]], *, rep
         await posted.add_reaction(BAD)
     except discord.HTTPException:
         log.warning("Missing Add Reactions permission; approvers can still add the reactions themselves")
-    agent.pending[posted.id] = {"kind": "moves", "by": by,
-                                "args": {"moves": moves, "warnings": warns, "pid": uuid.uuid4().hex, "text": (text or "")[:1500],
-                                         "author": author, "when": when, "header": header, "link": link},
-                                "sources": [(source.channel.id, source.id)] if source is not None else []}
-    await agent.save_pending()
-    return posted
+    ok = await agent.register_pending(posted, {
+        "kind": "moves", "by": by,
+        "args": {"moves": moves, "warnings": warns, "pid": uuid.uuid4().hex, "text": (text or "")[:1500],
+                 "author": author, "when": when, "header": header, "link": link},
+        "sources": [(source.channel.id, source.id)] if source is not None else []})
+    return posted if ok else None
 
 
 async def propose_moves(agent, raw_moves: list[dict], msg, by: str, text: str = "", turn=None) -> str:
@@ -550,13 +554,18 @@ class Watcher:
         if mid not in self.agent.pending or mid in self.agent._claimed:
             return  # decided while we were thinking
         if not moves:
-            self.agent.pending.pop(mid, None)
-            await self.agent.save_pending()
+            if not await self.agent.update_pending(mid, None):
+                await msg.reply(self.agent.NOT_SAVED, mention_author=False, allowed_mentions=none)
+                return
             await self.agent._edit_or_send(msg.channel, mid, f"Discarded after {msg.author.name}'s fix: no moves left. Nothing saved.")
             return
+        new = copy.deepcopy(self.agent.pending[mid])  # edit a copy: memory only changes once the fix is saved
+        a = new["args"]
         a.update(moves=moves, warnings=warns, pid=uuid.uuid4().hex)
         a["text"] = (a.get("text", "") + f"\n[fix from {msg.author.name}: {fix}]")[:1500]
-        await self.agent.save_pending()
+        if not await self.agent.update_pending(mid, new):
+            await msg.reply(self.agent.NOT_SAVED, mention_author=False, allowed_mentions=none)
+            return
         body = proposal_text(moves, warns, a.get("link", ""), missing=_store(self.agent).missing, header=a.get("header") or "Transaction")
         await self.agent._edit_or_send(msg.channel, mid, ("✏️ Updated. " + body)[:2000])
         try:

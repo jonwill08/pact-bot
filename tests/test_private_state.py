@@ -113,6 +113,14 @@ class Chan:
     async def send(self, text, **kw):
         self.sent.append(text)
 
+    async def fetch_message(self, mid):
+        chan = self
+
+        class M:
+            async def edit(self, content=None, **kw):
+                chan.sent.append(content)
+        return M()
+
 
 class Client:
     user = SimpleNamespace(id=0)
@@ -490,3 +498,180 @@ def test_every_failure_mode_makes_zero_public_state_writes(monkeypatch):
         run(Memory(ag).remember("x", "u", dt.date(2026, 12, 18)))
         assert_no_public_state_writes(gh)
         assert gh.data("pending.json") == {"1": {"kind": "moves", "args": {}, "by": "u", "sources": []}}
+
+
+# ------------------------------------------------------------ pending saves: races and durability (review on #18)
+
+from state_fakes import MemoryState  # noqa: E402
+
+E = lambda tag: {"kind": "moves", "args": {"pid": tag}, "by": "u", "sources": []}  # noqa: E731
+
+
+def test_retry_after_concurrent_save_rebuilds_snapshot_and_keeps_newer_approval():
+    """Reviewer repro: another writer saves during our first PUT; the retry must not write the stale body."""
+    gh = FakeGitHub()
+    gh.seed("pending.json", {"111": E("a")})
+    ag = agent(gh)
+    assert run(ag.load_pending())
+    ag.pending[222] = E("b")
+    raced = {"done": False}
+
+    def other_instance(req):
+        if req.method == "PUT" and "pending.json" in req.url.path and not raced["done"]:
+            raced["done"] = True
+            gh.seed("pending.json", {"111": E("a"), "333": E("c")})  # lands first; our PUT now has a stale sha
+        return None
+    gh.fault = other_instance
+    assert run(ag.save_pending()) is True
+    assert set(gh.data("pending.json")) == {"111", "222", "333"}
+    assert 333 in ag.pending
+
+
+def test_concurrent_removal_elsewhere_and_local_resolution_are_not_resurrected():
+    gh = FakeGitHub()
+    gh.seed("pending.json", {"111": E("a"), "444": E("d")})
+    ag = agent(gh)
+    assert run(ag.load_pending())
+    ag.pending[222] = E("b")          # new here
+    ag.pending.pop(444)               # resolved here
+    raced = {"done": False}
+
+    def other_instance(req):  # elsewhere: 111 resolved, 333 proposed (444 still in their copy)
+        if req.method == "PUT" and not raced["done"]:
+            raced["done"] = True
+            gh.seed("pending.json", {"444": E("d"), "333": E("c")})
+        return None
+    gh.fault = other_instance
+    assert run(ag.save_pending()) is True
+    assert set(gh.data("pending.json")) == {"222", "333"}
+    assert set(ag.pending) == {222, 333}
+
+
+class SlowState(MemoryState):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.inflight = self.max_inflight = 0
+
+    async def write(self, *a, **k):
+        self.inflight += 1
+        self.max_inflight = max(self.max_inflight, self.inflight)
+        await asyncio.sleep(0.01)
+        try:
+            return await super().write(*a, **k)
+        finally:
+            self.inflight -= 1
+
+
+def test_saves_in_one_process_are_serialized_and_end_matching_memory():
+    ag = agent(FakeGitHub())
+    ag.state = SlowState({"pending.json": {"1": E("a"), "2": E("b")}})
+
+    async def go():
+        assert await ag.load_pending()
+
+        async def add(k):
+            ag.pending[k] = E(str(k))
+            assert await ag.save_pending()
+
+        async def resolve(k):
+            ag.pending.pop(k, None)
+            assert await ag.save_pending()
+        await asyncio.gather(add(10), resolve(1), add(11), resolve(2), add(12))
+    run(go())
+    assert ag.state.max_inflight == 1
+    assert set(ag.state.files["pending.json"][0]) == {"10", "11", "12"}
+    assert set(ag.pending) == {10, 11, 12}
+
+
+def test_backend_contract_lets_another_store_replace_github():
+    """Pending tracking only uses read/write/verify with an opaque version, so another backend can slot in."""
+    ag = agent(FakeGitHub())
+    ag.state = MemoryState({"pending.json": {"5": E("x")}})
+    ag.pending[6] = E("y")
+    assert run(ag.save_pending())
+    assert set(ag.state.files["pending.json"][0]) == {"5", "6"}
+
+
+class Posted:
+    def __init__(self, i):
+        self.id, self.edits, self.reactions = i, [], []
+
+    async def edit(self, content=None, **kw):
+        self.edits.append(content)
+
+    async def add_reaction(self, e):
+        self.reactions.append(e)
+
+
+class Src:
+    def __init__(self):
+        self.channel = SimpleNamespace(id=5, send=self._send, name="general")
+        self.id, self.sent, self.author = 77, [], SimpleNamespace(name="admin")
+
+    async def _send(self, text, **kw):
+        self.sent.append(text)
+        return Posted(900 + len(self.sent))
+
+    async def reply(self, text, **kw):
+        return await self._send(text)
+
+
+def test_no_proposal_is_posted_when_approvals_cannot_be_tracked():
+    ag = agent(FakeGitHub())
+    ag.state = MemoryState(down="server_error")
+    src = Src()
+    out = run(T.post_proposal(ag, [{"type": "sign", "team": "Team A", "player": "P"}], [[]], reply_to=src, by="admin"))
+    assert out is None and src.sent == [] and ag.pending == {}
+    turn = SimpleNamespace(queued=[], proposed=0, sources=[])
+    msg = run(ag.propose(src, turn, "grade_out", {"player": "P", "label": "G1"}))
+    assert "unavailable" in msg and src.sent == [] and ag.pending == {}
+
+
+def test_proposal_that_cannot_be_saved_is_withdrawn_and_gone_after_restart():
+    ag = agent(FakeGitHub())
+    ag.state = MemoryState()
+    posted = Posted(321)
+
+    async def fail():
+        return False
+    ag.save_pending = fail
+    assert run(ag.register_pending(posted, E("z"))) is False
+    assert 321 not in ag.pending and posted.edits == [ag.UNTRACKED]
+    # restart: storage never had it, so it doesn't come back and its reactions do nothing
+    ag2 = agent(FakeGitHub())
+    ag2.state = ag.state
+    assert run(ag2.load_pending()) and 321 not in ag2.pending
+
+
+def test_approve_is_refused_while_approvals_cannot_be_recorded():
+    ag = agent(FakeGitHub())
+    ag.state = MemoryState({"pending.json": {"55": E("m")}})
+    assert run(ag.load_pending())
+    applied = []
+
+    async def apply(change, who):
+        applied.append(change)
+    ag.apply = apply
+    ag.state.down = "timeout"
+    chan = Chan()
+    run(ag._decide(55, "\u2705", SimpleNamespace(name="admin"), chan))
+    assert applied == [] and 55 in ag.pending and "Not published" in chan.sent[0]
+
+
+def test_cancel_and_drop_that_cannot_be_saved_leave_the_approval_unchanged():
+    """Otherwise a restart would bring back the old version and a later ✅ could apply what was cancelled."""
+    ag = agent(FakeGitHub())
+    games = [{"date": "Dec 8", "sides": [{"team": "A", "pts": 50}, {"team": "B", "pts": 40}]},
+             {"date": "Dec 8", "sides": [{"team": "C", "pts": 45}, {"team": "D", "pts": 41}]}]
+    ag.state = MemoryState({"pending.json": {"55": E("m"), "66": {"kind": "add_games", "args": {"games": games},
+                                                                  "by": "u", "sources": []}}})
+    assert run(ag.load_pending())
+    ag.state.down = "server_error"
+    chan = Chan()
+    run(ag._decide(55, "\u274c", SimpleNamespace(name="admin"), chan))
+    assert 55 in ag.pending and chan.sent[-1].startswith("Not cancelled")
+    assert run(ag.drop_pending(66, 1, chan)) is True
+    assert len(ag.pending[66]["args"]["games"]) == 2 and "dropped" not in ag.pending[66]
+    ag.state.down = ""
+    run(ag._decide(55, "\u274c", SimpleNamespace(name="admin"), chan))  # works once storage is back
+    assert 55 not in ag.pending and "55" not in ag.state.files["pending.json"][0]

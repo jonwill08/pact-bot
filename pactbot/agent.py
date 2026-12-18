@@ -1,7 +1,9 @@
 """Conversational league agent: Claude with tools for stats lookups and (approved) site updates."""
 from __future__ import annotations
 
+import asyncio
 import base64
+import copy
 import json
 import time
 import logging
@@ -153,6 +155,8 @@ class Agent:
         self.state = StateStore.from_env()  # private state destination, separate from gh_repo
         self._state_sha: dict[str, str | None] = {}  # path -> sha last read or written (None = verified absent)
         self._alerted: dict[tuple, float] = {}
+        self._pending_lock = asyncio.Lock()  # one pending.json load/save at a time in this process
+        self._pending_base: set[int] = set()  # approval ids as of the last successful load/save (3-way merge base)
         self._claimed: set[int] = set()  # approval message ids being handled right now
         self.moves_live: tuple[float, dict] | None = None  # (time, league_moves.json) right after an approved move
         from .memory import Memory
@@ -519,6 +523,8 @@ class Agent:
             # Every add_game this turn is one line on a single approval, posted when the turn ends.
             turn.queued.append(a)
             return "Queued. All games this turn go on one approval message. Do not summarize them."
+        if not await self.approvals_durable():
+            return "Private bot storage is unavailable, so approvals can't be tracked. Nothing was proposed. Tell them to try again later."
         text = self.describe(kind, a) + f"\n\nReact {GOOD} to publish or {BAD} to cancel (cutcarter, omgimsobricked or ahmadgaming77)."
         try:
             m = await msg.reply(text[:1990], mention_author=False, allowed_mentions=discord.AllowedMentions.none())
@@ -530,9 +536,9 @@ class Agent:
             await m.add_reaction(BAD)
         except discord.Forbidden:
             log.warning("Missing Add Reactions permission; approvers can still add the reactions themselves")
-        self.pending[m.id] = {"kind": kind, "args": a, "by": msg.author.name,
-                              "sources": [(x.channel.id, x.id) for x in turn.sources] if kind == "add_game" else []}
-        await self.save_pending()
+        if not await self.register_pending(m, {"kind": kind, "args": a, "by": msg.author.name,
+                                               "sources": [(x.channel.id, x.id) for x in turn.sources] if kind == "add_game" else []}):
+            return "The proposal couldn't be saved (private storage unavailable) and was withdrawn. Nothing changed."
         return ("Proposal posted as its own message with the full details and your notes. Do not repeat or summarize it; "
                 "your final text is discarded when a proposal was posted.")
 
@@ -590,46 +596,119 @@ class Agent:
                 await self.alert(e)
             return False
 
-    async def load_pending(self) -> bool:
-        """Merge saved approvals into memory once. False (and nothing loaded) when private state is unavailable."""
-        if self._pending_loaded:
-            return True
+    def _decode_pending(self, data: dict) -> dict[int, dict]:
+        out = {}
         try:
-            got = await self.state.read(self.STATE_PATH)
-            loaded = {}
-            for k, v in got.data.items():
+            for k, v in data.items():
                 if not isinstance(v, dict):
                     raise StateError("malformed", self.STATE_PATH)
                 v["sources"] = [tuple(x) for x in v.get("sources", [])]
-                loaded[int(k)] = v
+                out[int(k)] = v
         except (ValueError, TypeError):
-            await self.alert(StateError("malformed", self.STATE_PATH))
-            return False
+            raise StateError("malformed", self.STATE_PATH) from None
+        return out
+
+    def _merge_pending(self, saved: dict[int, dict]) -> None:
+        """Three-way merge of the saved approvals into memory, against the ids as of our last sync:
+        - in memory, in base, gone from storage -> resolved elsewhere: drop it here too
+        - in memory, not in base               -> new here: keep
+        - in storage, not in memory or base    -> new elsewhere: adopt
+        - in base, gone from memory            -> resolved here: stays gone (never resurrected)"""
+        base = self._pending_base
+        for k in list(self.pending):
+            if k in base and k not in saved:
+                self.pending.pop(k, None)
+        for k, v in saved.items():
+            if k not in self.pending and k not in base:
+                self.pending[k] = v
+
+    async def _load_pending_locked(self) -> bool:
+        if self._pending_loaded:
+            return True
+        try:
+            saved = self._decode_pending((await self.state.read(self.STATE_PATH)).data)
         except StateError as e:
             await self.alert(e)
             return False
-        for k, v in loaded.items():
-            self.pending.setdefault(k, v)
+        self._merge_pending(saved)
+        self._pending_base = set(saved)
         self._pending_loaded = True
         return True
 
-    async def save_pending(self) -> None:
-        # Only after the saved approvals were read in this process: otherwise this would replace them with
-        # whatever happens to be in memory (empty after a restart).
+    async def load_pending(self) -> bool:
+        """Merge saved approvals into memory once. False (and nothing loaded) when private state is unavailable."""
+        async with self._pending_lock:
+            return await self._load_pending_locked()
+
+    async def save_pending(self) -> bool:
+        """Save the approvals. Serialized in this process; each try re-reads storage, merges what other writers did
+        and rebuilds the snapshot, then writes against that version. False when it couldn't be saved."""
+        async with self._pending_lock:
+            # Only after the saved approvals were read in this process: otherwise this would replace them with
+            # whatever happens to be in memory (empty after a restart).
+            if not await self._load_pending_locked():
+                log.warning("pending approvals not saved: private storage unavailable")
+                return False
+            for attempt in range(3):
+                try:
+                    cur = await self.state.read(self.STATE_PATH)
+                    self._merge_pending(self._decode_pending(cur.data))
+                    body = {str(k): v for k, v in self.pending.items()}  # snapshot built inside the lock, per try
+                    await self.state.write(self.STATE_PATH, body, "PactBot pending approvals", cur.sha)
+                    # The base is what was written, not what's in memory now: changes made while the write was
+                    # in flight are still unsaved and get picked up by the next save.
+                    self._pending_base = {int(k) for k in body}
+                    return True
+                except StateError as e:
+                    if e.kind == "conflict" and attempt < 2:
+                        continue
+                    await self.alert(e)
+                    return False
+        return False
+
+    async def approvals_durable(self) -> bool:
+        """True when approvals can be tracked durably right now (saved ones loaded, destination verified)."""
         if not await self.load_pending():
-            log.warning("pending approvals not saved: private storage unavailable (they still work until the next restart)")
-            return
-        body = {str(k): v for k, v in self.pending.items()}
-        for attempt in range(2):
-            try:
-                cur = await self.state.read(self.STATE_PATH)
-                await self.state.write(self.STATE_PATH, body, "PactBot pending approvals", cur.sha)
-                return
-            except StateError as e:
-                if e.kind == "conflict" and attempt == 0:
-                    continue
-                await self.alert(e)
-                return
+            return False
+        try:
+            await self.state.verify()
+        except StateError as e:
+            await self.alert(e)
+            return False
+        return True
+
+    UNTRACKED = ("Couldn't record this approval (private bot storage is unavailable), so it's cancelled and "
+                 "reactions here do nothing. Nothing changed. Ask again once storage is back.")
+
+    NOT_SAVED = "Couldn't save that change (private bot storage is unavailable), so the approval is unchanged. Try again later."
+
+    async def update_pending(self, mid: int, entry: dict | None) -> bool:
+        """Replace (or with None, resolve) an approval and save. If the save fails the old entry is put back, so
+        memory never holds an edit or cancellation that a restart would silently undo."""
+        old = self.pending.get(mid)
+        if entry is None:
+            self.pending.pop(mid, None)
+        else:
+            self.pending[mid] = entry
+        if await self.save_pending():
+            return True
+        if old is not None:
+            self.pending[mid] = old
+        else:
+            self.pending.pop(mid, None)
+        return False
+
+    async def register_pending(self, posted, entry: dict) -> bool:
+        """Track a posted proposal. If it can't be saved, withdraw it so an unsaved approval can never be applied."""
+        self.pending[posted.id] = entry
+        if await self.save_pending():
+            return True
+        self.pending.pop(posted.id, None)
+        try:
+            await posted.edit(content=self.UNTRACKED)
+        except Exception:
+            log.warning("couldn't withdraw an untracked proposal message")
+        return False
 
     async def _gh(self, method: str, path: str, **kw):
         async with httpx.AsyncClient(timeout=30) as h:
@@ -818,20 +897,20 @@ class Agent:
         change = self.pending.get(message_id)
         if not change or change.get("kind") != "add_games" or message_id in self._claimed:
             return False
-        games = change["args"].get("games") or []
-        if index < 1 or index > len(games):
+        if index < 1 or index > len(change["args"].get("games") or []):
             return False
+        change = copy.deepcopy(change)  # edit a copy: memory only changes once the edit is saved
+        games = change["args"].get("games") or []
         gone = games.pop(index - 1)
         sides = gone.get("sides") or [{}, {}]
         label = f"{sides[0].get('team', '?')} {sides[0].get('pts', '?')}–{sides[1].get('pts', '?')} {sides[1].get('team', '?')}"
         change.setdefault("dropped", []).append(label)
+        if not await self.update_pending(message_id, change if games else None):
+            await channel.send(self.NOT_SAVED, allowed_mentions=discord.AllowedMentions.none())
+            return True
         if not games:
-            self.pending.pop(message_id, None)
-            await self.save_pending()
             await self._edit_or_send(channel, message_id, f"Nothing left to add. Cancelled.\nDropped: {label}")
             return True
-        self.pending[message_id] = change
-        await self.save_pending()
         await self._edit_or_send(channel, message_id, approval_text(games, change["args"].get("flags"), known_players=set(self.league.all_players())))
         return True
 
@@ -889,9 +968,15 @@ class Agent:
         if not change:
             return
         if emoji == BAD:
-            self.pending.pop(mid, None)
-            await self.save_pending()
+            if not await self.update_pending(mid, None):
+                await channel.send("Not cancelled: " + self.NOT_SAVED, allowed_mentions=none)
+                return
             await self._edit_or_send(channel, mid, f"Cancelled by {user.name}. Nothing " + ("saved." if change.get("kind") == "moves" else "added."))
+            return
+        if not await self.approvals_durable():
+            # Publishing without being able to record the outcome could let the same approval apply twice later.
+            await channel.send("Not published: private bot storage is unavailable, so I can't record this approval. "
+                               "Nothing changed and it's still open. React ✅ again later.", allowed_mentions=none)
             return
         try:
             done = await self.apply(change, user.name)  # the approval stays pending until this succeeds
@@ -1075,6 +1160,9 @@ class Agent:
             turn.proposed = 0
             lines = ["Nothing new to add."] + [f"⚠️ {f}" for f in flags]
             return "\n".join(lines)[:2000]
+        if not await self.approvals_durable():
+            turn.proposed = 0
+            return "Private bot storage is unavailable, so approvals can't be tracked. Nothing was proposed; try again later."
         text = approval_text(keep, flags, known_players=set(self.league.all_players()))
         mentions = discord.AllowedMentions.none()
         try:
@@ -1087,10 +1175,9 @@ class Agent:
             await posted.add_reaction(BAD)
         except discord.Forbidden:
             log.warning("Missing Add Reactions permission; approvers can still add the reactions themselves")
-        self.pending[posted.id] = {"kind": "add_games", "args": {"games": keep, "flags": flags},
-                                   "by": msg.author.name, "dropped": [],
-                                   "sources": [(x.channel.id, x.id) for x in turn.sources]}
-        await self.save_pending()
+        await self.register_pending(posted, {"kind": "add_games", "args": {"games": keep, "flags": flags},
+                                             "by": msg.author.name, "dropped": [],
+                                             "sources": [(x.channel.id, x.id) for x in turn.sources]})
         return ""
 
     async def _call(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int = 4000) -> httpx.Response:
