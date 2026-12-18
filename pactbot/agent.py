@@ -125,6 +125,7 @@ class ApplyResult:
     committed: bool = False                      # True only when a commit to GitHub happened
     before: list = field(default_factory=list)   # the current season's games as fetched, before this publish added any
     keep_pending: bool = False                   # nothing changed, but keep the approval open so a re-react retries
+    reapprove: bool = False                      # facts changed: replace the preview and wait for a fresh ✅
 
     def __str__(self) -> str:
         return self.message
@@ -808,6 +809,22 @@ class Agent:
         await self._edit_or_send(channel, message_id, approval_text(games, change["args"].get("flags"), known_players=set(self.league.all_players())))
         return True
 
+    async def _invalidate_approval_reactions(self, channel, message_id: int, user) -> None:
+        """Drop the previous ✅ so a stale reaction can't approve a rewritten preview. Best-effort."""
+        try:
+            posted = await channel.fetch_message(message_id)
+            clearer = getattr(posted, "clear_reactions", None)
+            if clearer is not None:
+                await clearer()
+            else:
+                remover = getattr(posted, "remove_reaction", None)
+                if remover is not None and user is not None:
+                    await remover(GOOD, user)
+            await posted.add_reaction(GOOD)
+            await posted.add_reaction(BAD)
+        except (discord.HTTPException, AttributeError, TypeError):
+            log.warning("couldn't clear reactions on a rewritten approval")
+
     async def _checkmark_sources(self, sources: list) -> None:
         for ch_id, msg_id in sources:
             try:
@@ -881,6 +898,11 @@ class Agent:
                                f"React ✅ again to retry.", allowed_mentions=none)
             return
         if done.keep_pending:  # e.g. season_meta.json unreadable: nothing changed, ✅ again retries
+            if done.reapprove:
+                await self.save_pending()
+                await self._edit_or_send(channel, mid, (done.preview or done.message)[:2000])
+                await self._invalidate_approval_reactions(channel, mid, user)
+                return
             await channel.send(f"{done.message}.", allowed_mentions=none)
             return
         # From here on the outcome is decided: remove the approval before anything else can fail.

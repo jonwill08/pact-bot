@@ -24,7 +24,9 @@ Optional env:
 from __future__ import annotations
 
 import base64
+import copy
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
@@ -286,7 +288,12 @@ def _store(agent) -> Store:
 
 
 def prepare(agent, raw_moves: list[dict], m: dict | None) -> tuple[list[dict], list[list[str]]]:
-    """Clean and canonicalize moves, and compute warnings against the current data."""
+    """Clean and canonicalize moves, and compute warnings against the current data.
+
+    Successive moves in one proposal are evaluated on a working copy, in the same order they will be applied,
+    so a later move sees earlier ones from the same batch. Warnings are recomputed for that sheet; nothing
+    from an earlier preview is carried forward.
+    """
     league_raw = getattr(agent.league, "raw", {}) or {}
     base = m or {"TX": [], "CONTRACTS3": [], "CAPT3": {}}
     tags = M.known_gamertags(base, league_raw)
@@ -299,9 +306,11 @@ def prepare(agent, raw_moves: list[dict], m: dict | None) -> tuple[list[dict], l
     except Exception:
         pass
     today = dt.datetime.now(TZ).date()
+    work = copy.deepcopy(base) if m else None
+    sheet = work if work is not None else base
     out, warns = [], []
     for x in raw_moves:
-        mv = M.canon_move(x, base, tags)
+        mv = M.canon_move(x, sheet, tags)
         if mv.get("kind") not in M.KINDS:
             continue
         if mv["kind"] != "trade" and not (mv.get("team") and mv.get("player")):
@@ -309,8 +318,66 @@ def prepare(agent, raw_moves: list[dict], m: dict | None) -> tuple[list[dict], l
         if mv["kind"] == "trade" and not mv.get("pieces"):
             continue
         out.append(mv)
-        warns.append(M.warnings(mv, base, league_raw, today) if m else [])
+        warns.append(M.warnings(mv, sheet, league_raw, today) if m else [])
+        if work is not None:
+            try:
+                work, _tx = M.apply_move(work, mv, "preview", today=today)
+                sheet = work
+            except Exception:
+                pass
     return out, warns
+
+
+def preview_snapshot(m: dict | None, moves: list[dict], warns: list[list[str]]) -> dict:
+    """Material facts the commissioner saw: warnings plus roster, cap and limit state for involved players and teams."""
+    if not m:
+        return {"warnings": warns, "players": [], "teams": []}
+    players, teams, seen_p, seen_t = [], [], set(), set()
+    caps = m.get("CAPT3") or {}
+    for mv in moves:
+        for p in M.move_players(mv):
+            key = M.norm(p)
+            if not key or key in seen_p:
+                continue
+            seen_p.add(key)
+            rows = []
+            for t in M.book(m):
+                for r in t.get("rows", []):
+                    if M.same_player(r, p):
+                        rows.append([t.get("team"), r[0], r[2], r[3], bool(M.active(r))])
+            players.append([p, rows])
+        for name in M.move_teams(mv):
+            if not name or name in seen_t:
+                continue
+            seen_t.add(name)
+            t = M.team_obj(m, name)
+            if t:
+                teams.append([name, t.get("cap"), t.get("used"), M.limits(t, caps.get(name))])
+            else:
+                teams.append([name, None, None, None])
+    return {"warnings": warns, "players": players, "teams": teams}
+
+
+def facts_id(snapshot: dict) -> str:
+    blob = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def bind_preview(args: dict, m: dict | None, moves: list[dict], warns: list[list[str]]) -> None:
+    """Bind this pending approval to the facts currently on the sheet. A later change requires a fresh ✅."""
+    args["moves"] = moves
+    args["warnings"] = warns
+    args["facts"] = facts_id(preview_snapshot(m, moves, warns))
+    args["pid"] = uuid.uuid4().hex
+    args.pop("reapproval", None)
+
+
+def facts_changed(args: dict, m: dict | None, moves: list[dict], warns: list[list[str]]) -> bool:
+    bound = args.get("facts")
+    if bound:
+        return facts_id(preview_snapshot(m, moves, warns)) != bound
+    stored = args.get("warnings")
+    return stored is not None and stored != warns
 
 
 async def post_proposal(agent, moves: list[dict], warns: list[list[str]], *, reply_to=None, channel=None, source=None,
@@ -340,9 +407,10 @@ async def post_proposal(agent, moves: list[dict], warns: list[list[str]], *, rep
         await posted.add_reaction(BAD)
     except discord.HTTPException:
         log.warning("Missing Add Reactions permission; approvers can still add the reactions themselves")
-    agent.pending[posted.id] = {"kind": "moves", "by": by,
-                                "args": {"moves": moves, "warnings": warns, "pid": uuid.uuid4().hex, "text": (text or "")[:1500],
-                                         "author": author, "when": when, "header": header, "link": link},
+    args = {"moves": moves, "warnings": warns, "pid": uuid.uuid4().hex, "text": (text or "")[:1500],
+            "author": author, "when": when, "header": header, "link": link}
+    bind_preview(args, await st.get(), moves, warns)
+    agent.pending[posted.id] = {"kind": "moves", "by": by, "args": args,
                                 "sources": [(source.channel.id, source.id)] if source is not None else []}
     await agent.save_pending()
     return posted
@@ -386,7 +454,26 @@ async def apply_moves(agent, change: dict, approver: str):
             raise
         m = M.load_moves(base64.b64decode(cur["content"]).decode("utf-8"))
         today = dt.datetime.now(TZ).date()
-        m, added, skipped = M.apply_all(m, list(a.get("moves") or []), approver, today=today)
+        moves, warns = prepare(agent, list(a.get("moves") or []), m)
+        _probe, added_probe, skipped_probe = M.apply_all(copy.deepcopy(m), list(moves), approver, today=today)
+        if not added_probe:
+            # Replay of this same approval after a commit: duplicate log checks win over reapproval.
+            res.message = "Already on the site: " + "; ".join(M.describe(x) for x in skipped_probe) + ". Nothing changed."
+            break
+        if facts_changed(a, m, moves, warns):
+            # Keep the change pending. The previous ✅ approved a different sheet; it cannot commit this one.
+            bind_preview(a, m, moves, warns)
+            a["reapproval"] = True
+            change["args"] = a
+            body = proposal_text(moves, warns, a.get("link", ""), missing=st.missing, header=a.get("header") or "Transaction")
+            res.preview = ("⚠️ Facts changed since this proposal. Review the updated preview and react "
+                           f"{GOOD} again to save it, or {BAD} to discard.\n\n" + body)[:1990]
+            res.message = res.preview
+            res.keep_pending = True
+            res.reapprove = True
+            return res
+        a["moves"], a["warnings"] = moves, warns
+        m, added, skipped = M.apply_all(m, list(moves), approver, today=today)
         if not added:
             res.message = "Already on the site: " + "; ".join(M.describe(x) for x in skipped) + ". Nothing changed."
             break
@@ -532,7 +619,7 @@ class Watcher:
             await self.agent.save_pending()
             await self.agent._edit_or_send(msg.channel, mid, f"Discarded after {msg.author.name}'s fix: no moves left. Nothing saved.")
             return
-        a.update(moves=moves, warnings=warns, pid=uuid.uuid4().hex)
+        bind_preview(a, m, moves, warns)
         a["text"] = (a.get("text", "") + f"\n[fix from {msg.author.name}: {fix}]")[:1500]
         await self.agent.save_pending()
         body = proposal_text(moves, warns, a.get("link", ""), missing=_store(self.agent).missing, header=a.get("header") or "Transaction")

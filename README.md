@@ -215,10 +215,13 @@ How it works:
 5. An admin (ALLOWED_USERNAMES / ALLOWED_USER_IDS) reacts ✅ to save or ❌ to discard. To fix it first, an admin
    **replies to the proposal** with the correction ("it's 2 years", "drop 2", "the team is Vee") and the bot rewrites
    the same message.
-6. On ✅ the bot commits one change to `league_moves.json`: a TX entry per move plus the contract rows (the old team keeps
-   a Gone/Cut/Released row, the new team gets the row). It edits the proposal with a link to the commit and puts ✅ on
-   the original post. A proposal can't be applied twice: the approval is claimed while it runs, applied proposal ids are
-   kept in `tx_applied.json` on the bot-state branch, and an identical log entry is never added again.
+6. On ✅ the bot reloads `league_moves.json`, reruns the same warnings against that sheet, and commits one change: a TX
+   entry per move plus the contract rows (the old team keeps a Gone/Cut/Released row, the new team gets the row). If a
+   material fact changed since the proposal (roster, cap, warnings), nothing is saved: the preview is rewritten, the
+   previous ✅ is cleared, and a fresh ✅ is required. Warnings still never block; a commissioner can approve the new
+   preview. A 409/422 conflict reloads and repeats that check once. It edits the proposal with a link to the commit and
+   puts ✅ on the original post. A proposal can't be applied twice: the approval is claimed while it runs, applied
+   proposal ids are kept in `tx_applied.json` on the bot-state branch, and an identical log entry is never added again.
 
 Admins can also ask in chat ("sign GGucci187 to Mace, 2 yrs"): the sign_player, release_player, trade_players and
 contract_change tools post the same proposal and use the same ✅ flow.

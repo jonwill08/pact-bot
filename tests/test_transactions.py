@@ -226,7 +226,11 @@ class Chan:
                 chan.edits.append(content)
 
             async def add_reaction(self, e):
-                pass
+                chan.added = getattr(chan, "added", [])
+                chan.added.append(e)
+
+            async def clear_reactions(self):
+                chan.cleared = getattr(chan, "cleared", 0) + 1
         return E()
 
     def history(self, limit=100, after=None, oldest_first=True):
@@ -530,3 +534,162 @@ def test_roster_limit_is_6_not_counting_the_captain():
         v2.append([f"Q{i}", f"Extra{i}", "1 yr", "1 yr", "ok", ""])
     w = M.warnings({"kind": "sign", "team": "Team Vee", "player": "GGucci187", "years": 1}, five, LEAGUE_RAW, TODAY)
     assert not any("players on the sheet" in x for x in w), w  # 6 players is allowed
+
+
+# ---------------------------------------------------------------- C2: retry, reapproval, no stale commit
+
+def _sign_reply(team, player, years=1, reserve=True):
+    return json.dumps({"moves": [{"kind": "sign", "team": team, "player": player, "years": years, "reserve": reserve}]})
+
+
+def _two_pending():
+    ag, chan = make()
+    w = watcher(ag, [_sign_reply("Team Mace", "GGucci187"), _sign_reply("Team Vee", "GGucci187")], [])
+    asyncio.run(w.on_message(Msg(chan, "Mace signs Gucci, 1 yr reserve")))
+    asyncio.run(w.on_message(Msg(chan, "Vee signs Gucci, 1 yr reserve")))
+    ids = list(ag.pending)
+    assert len(ids) == 2
+    return ag, chan, ids[0], ids[1]
+
+
+def test_prepare_evaluates_batch_moves_on_a_working_copy():
+    ag, _chan = make()
+    m = sample()
+    # Team Vee starts at 4 used. Two 2-year signings together go over the cap of 12; independently neither does.
+    moves, warns = T.prepare(ag, [
+        {"kind": "sign", "team": "Team Vee", "player": "GGucci187", "years": 5, "reserve": True},
+        {"kind": "sign", "team": "Team Vee", "player": "Mohskee420", "years": 5, "reserve": True},
+    ], m)
+    assert len(moves) == 2
+    assert not any("over its cap" in w for w in warns[0])
+    assert any("over its cap" in w for w in warns[1]), warns
+
+
+def test_two_pending_signings_for_one_player_need_fresh_approval():
+    ag, chan, first, second = _two_pending()
+    stale = copy.deepcopy(ag.pending[second])
+    asyncio.run(react(ag, first, "✅"))
+    assert len(ag.puts) == 1 and first not in ag.pending
+    asyncio.run(react(ag, second, "✅"))
+    assert len(ag.puts) == 1 and second in ag.pending
+    assert "Facts changed" in chan.edits[-1]
+    assert any("still under contract" in w for w in ag.pending[second]["args"]["warnings"][0])
+    assert getattr(chan, "cleared", 0) >= 1
+    # a stale replay of the original approval, bound to the old sheet, must not commit the conflict
+    ag.pending[second] = stale
+    asyncio.run(react(ag, second, "✅"))
+    assert len(ag.puts) == 1
+    m = M.load_moves(ag.files["moves"])
+    assert sum(1 for e in m["TX"] if e.get("who") == ["GGucci187"] and e.get("type") == "Signed") == 1
+    # commissioner discretion: a fresh ✅ on the rewritten preview can still save
+    asyncio.run(react(ag, second, "✅"))
+    assert len(ag.puts) == 2 and second not in ag.pending
+
+
+def test_competing_commit_during_put_reloads_warnings_and_does_not_apply_stale_facts():
+    ag, chan, w, mid = _proposed()
+    orig = ag._gh
+    raced = {"n": 0}
+
+    async def _gh(method, path, **kw):
+        if method == "PUT" and raced["n"] == 0:
+            raced["n"] += 1
+            other = M.load_moves(ag.files["moves"])
+            other, _ = M.apply_move(other, {"kind": "sign", "team": "Team Vee", "player": "GGucci187",
+                                            "years": 1, "reserve": True, "date": "Dec 16"}, "other", today=TODAY)
+            ag.files["moves"] = M.dump_moves(other)
+            req = httpx.Request("PUT", "https://api.github.com/x")
+            raise httpx.HTTPStatusError("conflict", request=req, response=httpx.Response(409, request=req))
+        return await orig(method, path, **kw)
+
+    ag._gh = _gh
+    asyncio.run(react(ag, mid, "✅"))
+    assert raced["n"] == 1 and not ag.puts and mid in ag.pending
+    assert "Facts changed" in chan.edits[-1]
+    m = M.load_moves(ag.files["moves"])
+    assert sum(1 for e in m["TX"] if e.get("who") == ["GGucci187"] and e.get("type") == "Signed") == 1
+
+
+def test_stale_reaction_replay_after_facts_change_does_not_commit():
+    ag, chan, first, second = _two_pending()
+    old = copy.deepcopy(ag.pending[second])
+    asyncio.run(react(ag, first, "✅"))
+    asyncio.run(react(ag, second, "✅"))  # rewrites preview
+    assert second in ag.pending and len(ag.puts) == 1
+    ag.pending[second] = old  # Discord redelivers the original ✅ against the restored old approval
+    asyncio.run(react(ag, second, "✅"))
+    assert len(ag.puts) == 1 and second in ag.pending
+    m = M.load_moves(ag.files["moves"])
+    assert "GGucci187" not in M.rosters(m).get("Team Vee", [])
+
+
+def test_second_rejection_after_reapproval_saves_nothing():
+    ag, chan, first, second = _two_pending()
+    asyncio.run(react(ag, first, "❌"))
+    assert first not in ag.pending and not ag.puts
+    asyncio.run(react(ag, second, "✅"))
+    assert len(ag.puts) == 1 and second not in ag.pending  # first was rejected, so facts did not change
+    ag, chan, first, second = _two_pending()
+    asyncio.run(react(ag, first, "✅"))
+    asyncio.run(react(ag, second, "✅"))  # facts changed, preview rewritten
+    assert second in ag.pending and len(ag.puts) == 1
+    asyncio.run(react(ag, second, "❌"))
+    assert second not in ag.pending and len(ag.puts) == 1
+    assert "Nothing saved" in chan.edits[-1]
+
+
+def test_multi_move_batch_revalidates_the_whole_preview():
+    ag, chan = make()
+    batch = json.dumps({"moves": [
+        {"kind": "sign", "team": "Team Mace", "player": "GGucci187", "years": 1, "reserve": True},
+        {"kind": "sign", "team": "Team Vee", "player": "Mohskee420", "years": 1, "reserve": True},
+    ]})
+    w = watcher(ag, [batch, _sign_reply("Team EJ", "GGucci187")], [])
+    asyncio.run(w.on_message(Msg(chan, "Mace signs Gucci and Vee signs Mohskee")))
+    batch_id = next(iter(ag.pending))
+    asyncio.run(w.on_message(Msg(chan, "EJ signs Gucci")))
+    other = next(k for k in ag.pending if k != batch_id)
+    asyncio.run(react(ag, other, "✅"))
+    assert len(ag.puts) == 1
+    asyncio.run(react(ag, batch_id, "✅"))
+    assert len(ag.puts) == 1 and batch_id in ag.pending
+    assert "Facts changed" in chan.edits[-1]
+    warns = ag.pending[batch_id]["args"]["warnings"]
+    assert any("still under contract" in w for row in warns for w in row)
+    m = M.load_moves(ag.files["moves"])
+    assert not any(r[1] == "Mohskee420" for r in rows_of(m, "Team Vee"))
+
+
+def test_warnings_that_no_longer_apply_are_not_carried_forward():
+    big = sample()
+    rows_of(big, "Team Vee").append(["X", "Mohskee420", "8 yrs", "8 yrs", "ok", ""])
+    ag, chan = make(data=big)
+    w = watcher(ag, [_sign_reply("Team Vee", "GGucci187", years=2)], [])
+    asyncio.run(w.on_message(Msg(chan, "Vee signs Gucci 2yr reserve")))
+    mid = next(iter(ag.pending))
+    assert any("over its cap" in w for w in ag.pending[mid]["args"]["warnings"][0])
+    released = M.load_moves(ag.files["moves"])
+    released, _ = M.apply_move(released, {"kind": "release", "team": "Team Vee", "player": "Mohskee420",
+                                          "release_type": "Waived", "date": "Dec 16"}, "x", today=TODAY)
+    ag.files["moves"] = M.dump_moves(released)
+    asyncio.run(react(ag, mid, "✅"))
+    assert mid in ag.pending and not ag.puts
+    assert "Facts changed" in chan.edits[-1]
+    assert not any("over its cap" in w for w in ag.pending[mid]["args"]["warnings"][0])
+    asyncio.run(react(ag, mid, "✅"))
+    assert len(ag.puts) == 1 and mid not in ag.pending
+
+
+def test_restart_after_commit_before_state_save_does_not_duplicate():
+    ag, chan, w, mid = _proposed()
+    change = copy.deepcopy(ag.pending[mid])
+    asyncio.run(react(ag, mid, "✅"))
+    assert len(ag.puts) == 1
+    # process died after the site commit, before pending.json and tx_applied.json were saved
+    ag.pending[mid] = change
+    ag.state.clear()
+    asyncio.run(react(ag, mid, "✅"))
+    assert len(ag.puts) == 1
+    m = M.load_moves(ag.files["moves"])
+    assert sum(1 for e in m["TX"] if e.get("who") == ["GGucci187"] and e.get("type") == "Signed") == 1
+    assert "Already" in chan.edits[-1]
