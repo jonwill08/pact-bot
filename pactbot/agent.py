@@ -22,6 +22,7 @@ from .validate import validate_game
 from .numbering import candidates, find as find_labeled
 from .data import CAREER_STATS, League, is_all_seasons
 from . import llm
+from .state import StateError, StateStore
 
 log = logging.getLogger("pactbot.agent")
 GOOD, BAD = "✅", "❌"
@@ -149,6 +150,9 @@ class Agent:
         self.notes = ""
         self.pending: dict[int, dict] = {}  # approval message id -> proposed change
         self._pending_loaded = False
+        self.state = StateStore.from_env()  # private state destination, separate from gh_repo
+        self._state_sha: dict[str, str | None] = {}  # path -> sha last read or written (None = verified absent)
+        self._alerted: dict[tuple, float] = {}
         self._claimed: set[int] = set()  # approval message ids being handled right now
         self.moves_live: tuple[float, dict] | None = None  # (time, league_moves.json) right after an approved move
         from .memory import Memory
@@ -532,77 +536,100 @@ class Agent:
         return ("Proposal posted as its own message with the full details and your notes. Do not repeat or summarize it; "
                 "your final text is discarded when a proposal was posted.")
 
-    # Pending approvals live on a separate branch of the site repo so a redeploy doesn't lose them
-    # (the site only rebuilds on pushes to main).
-    STATE_BRANCH, STATE_PATH = "bot-state", "pending.json"
+    # Private state (pending approvals, memory, who's who, digest, transaction dedup) lives in its own private
+    # repo with its own token (STATE_REPO / STATE_TOKEN, see pactbot/state.py). The public site repo
+    # (GITHUB_REPO / GITHUB_TOKEN) only ever gets game and transaction commits through _gh.
+    STATE_PATH = "pending.json"
+    ALERT_EVERY = 1800  # seconds between repeats of the same admin alert
 
-    async def _state(self, method: str, path: str | None = None, **kw):
-        path = path or self.STATE_PATH
-        async with httpx.AsyncClient(timeout=30) as h:
-            base = f"https://api.github.com/repos/{self.gh_repo}"
-            hd = {"Authorization": f"Bearer {self.gh_token}", "Accept": "application/vnd.github+json"}
-            if method == "GET":
-                r = await h.get(f"{base}/contents/{path}", params={"ref": self.STATE_BRANCH}, headers=hd)
-                return r.json() if r.status_code == 200 else None
-            br = await h.get(f"{base}/git/ref/heads/{self.STATE_BRANCH}", headers=hd)
-            if br.status_code == 404:  # create the branch from main the first time
-                main = (await h.get(f"{base}/git/ref/heads/main", headers=hd)).json()
-                (await h.post(f"{base}/git/refs", headers=hd, json={"ref": f"refs/heads/{self.STATE_BRANCH}", "sha": main["object"]["sha"]})).raise_for_status()
-            r = await h.put(f"{base}/contents/{path}", headers=hd, json={**kw, "branch": self.STATE_BRANCH})
-            r.raise_for_status()
+    async def alert(self, err: StateError) -> None:
+        """Redacted admin alert: the kind of failure, the file name and the HTTP status. Never contents or secrets."""
+        log.warning("private state: %s", err.redacted())
+        key, now = (err.kind, err.path), time.time()
+        if now - self._alerted.get(key, 0.0) < self.ALERT_EVERY:
+            return
+        self._alerted[key] = now
+        raw = (os.environ.get("ADMIN_ALERT_CHANNEL_ID") or "").strip()
+        if not raw.isdigit() or self.client is None:
+            return
+        text = (f"\u26a0\ufe0f PactBot private storage problem: {err.redacted()}. Anything that depends on it is paused "
+                f"and nothing was overwritten. Details are in the bot logs.")
+        try:
+            ch = self.client.get_channel(int(raw)) or await self.client.fetch_channel(int(raw))
+            await ch.send(text[:1990], allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            log.warning("couldn't send the private storage alert")
 
     async def get_state(self, path: str) -> dict:
-        """A small JSON file on the bot-state branch ({} when missing or unreadable)."""
-        if not self.gh_token:
-            return {}
+        """A small private JSON file. {} only when the file is verifiably absent; raises StateError otherwise."""
         try:
-            cur = await self._state("GET", path)
-            return json.loads(base64.b64decode(cur["content"])) if cur else {}
-        except Exception:
-            log.exception("couldn't read %s", path)
-            return {}
+            got = await self.state.read(path)
+        except StateError as e:
+            await self.alert(e)
+            raise
+        self._state_sha[path] = got.sha
+        return got.data
 
     async def put_state(self, path: str, data: dict, message: str) -> bool:
-        if not self.gh_token:
-            return False
+        """Save against the version last read (so a concurrent save is a conflict, not a silent overwrite).
+        False on conflict or any failure; nothing is written to the public repo either way."""
         try:
-            cur = await self._state("GET", path)
-            kw = {"message": message, "content": base64.b64encode(json.dumps(data, indent=1).encode()).decode()}
-            if cur:
-                kw["sha"] = cur["sha"]
-            await self._state("PUT", path, **kw)
+            if path not in self._state_sha:
+                self._state_sha[path] = (await self.state.read(path)).sha
+            new_sha = await self.state.write(path, data, message, self._state_sha[path])
+            if new_sha:
+                self._state_sha[path] = new_sha
+            else:
+                self._state_sha.pop(path, None)
             return True
-        except Exception:
-            log.exception("couldn't write %s", path)
+        except StateError as e:
+            self._state_sha.pop(path, None)  # re-read before the next try
+            if e.kind == "conflict":
+                log.info("private state: %s changed since it was read", path)
+            else:
+                await self.alert(e)
             return False
 
-    async def load_pending(self) -> None:
-        if self._pending_loaded or not self.gh_token:
-            return
+    async def load_pending(self) -> bool:
+        """Merge saved approvals into memory once. False (and nothing loaded) when private state is unavailable."""
+        if self._pending_loaded:
+            return True
         try:
-            cur = await self._state("GET")
-            if cur:
-                saved = json.loads(base64.b64decode(cur["content"]))
-                for k, v in saved.items():
-                    v["sources"] = [tuple(x) for x in v.get("sources", [])]
-                    self.pending.setdefault(int(k), v)
-            self._pending_loaded = True
-        except Exception:
-            log.exception("couldn't load pending approvals")
+            got = await self.state.read(self.STATE_PATH)
+            loaded = {}
+            for k, v in got.data.items():
+                if not isinstance(v, dict):
+                    raise StateError("malformed", self.STATE_PATH)
+                v["sources"] = [tuple(x) for x in v.get("sources", [])]
+                loaded[int(k)] = v
+        except (ValueError, TypeError):
+            await self.alert(StateError("malformed", self.STATE_PATH))
+            return False
+        except StateError as e:
+            await self.alert(e)
+            return False
+        for k, v in loaded.items():
+            self.pending.setdefault(k, v)
+        self._pending_loaded = True
+        return True
 
     async def save_pending(self) -> None:
-        if not self.gh_token:
+        # Only after the saved approvals were read in this process: otherwise this would replace them with
+        # whatever happens to be in memory (empty after a restart).
+        if not await self.load_pending():
+            log.warning("pending approvals not saved: private storage unavailable (they still work until the next restart)")
             return
-        try:
-            await self.load_pending()
-            cur = await self._state("GET")
-            body = json.dumps({str(k): v for k, v in self.pending.items()}, indent=1, ensure_ascii=False)
-            kw = {"message": "PactBot pending approvals", "content": base64.b64encode(body.encode()).decode()}
-            if cur:
-                kw["sha"] = cur["sha"]
-            await self._state("PUT", **kw)
-        except Exception:
-            log.exception("couldn't save pending approvals (they still work until the next restart)")
+        body = {str(k): v for k, v in self.pending.items()}
+        for attempt in range(2):
+            try:
+                cur = await self.state.read(self.STATE_PATH)
+                await self.state.write(self.STATE_PATH, body, "PactBot pending approvals", cur.sha)
+                return
+            except StateError as e:
+                if e.kind == "conflict" and attempt == 0:
+                    continue
+                await self.alert(e)
+                return
 
     async def _gh(self, method: str, path: str, **kw):
         async with httpx.AsyncClient(timeout=30) as h:

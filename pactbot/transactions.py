@@ -4,7 +4,7 @@ ones to pact-stats league_moves.json through the GitHub API (no database).
 Flow for a new post in #transactions:
   1. cheap prefilter (keywords or a screenshot), so chatter never costs a model call
   2. Grok reads the text (+ up to 4 screenshots) and returns structured moves as JSON
-  3. names are matched to gamertags (league data, links.json on bot-state, box scores); warnings are computed
+  3. names are matched to gamertags (league data, links.json in private state, box scores); warnings are computed
   4. the bot replies with a short proposal; an admin reacts ✅ to save or ❌ to discard,
      or replies to the proposal with a fix and the bot re-proposes (same message, same reactions)
   5. on ✅ the agent's usual approval path calls apply_moves(): one commit to league_moves.json
@@ -37,6 +37,7 @@ import httpx
 
 from . import llm
 from . import moves as M
+from .state import StateError
 
 log = logging.getLogger("pactbot.transactions")
 try:
@@ -369,7 +370,13 @@ async def apply_moves(agent, change: dict, approver: str):
     res = ApplyResult("")
     a = change.get("args") or {}
     pid = a.get("pid") or ""
-    applied = await agent.get_state(APPLIED_PATH)
+    try:
+        applied = await agent.get_state(APPLIED_PATH)
+    except StateError:
+        # Without the applied list a replayed ✅ could add the move twice: keep the approval and change nothing.
+        res.message = "Private bot storage is unavailable, so I can't confirm this wasn't saved already. Nothing changed. React ✅ again later"
+        res.keep_pending = True
+        return res
     if pid and pid in (applied.get("applied") or []):
         res.message = "Already saved earlier. Nothing changed."
         return res
@@ -412,9 +419,15 @@ async def apply_moves(agent, change: dict, approver: str):
         res.message = "\n".join(lines)[:1990]
         break
     if pid:
-        applied = await agent.get_state(APPLIED_PATH)
-        ids = (applied.get("applied") or [])[-2000:] + [pid]
-        await agent.put_state(APPLIED_PATH, {"applied": ids}, "PactBot applied transactions")
+        for _ in range(2):
+            try:
+                applied = await agent.get_state(APPLIED_PATH)
+            except StateError:
+                log.warning("couldn't record applied transaction id; league_moves.json duplicate checks still apply")
+                break
+            ids = (applied.get("applied") or [])[-2000:] + [pid]
+            if await agent.put_state(APPLIED_PATH, {"applied": ids}, "PactBot applied transactions"):
+                break
     return res
 
 
@@ -441,8 +454,17 @@ class Watcher:
         self.seen_loaded = True
 
     async def save_seen(self) -> None:
-        keep = sorted(self.seen)[-5000:]
-        await self.agent.put_state(SEEN_PATH, {"seen": [str(x) for x in keep]}, "PactBot transactions read")
+        if not self.seen_loaded:
+            return  # never replace the saved list with one that didn't start from it
+        for _ in range(2):
+            keep = sorted(self.seen)[-5000:]
+            if await self.agent.put_state(SEEN_PATH, {"seen": [str(x) for x in keep]}, "PactBot transactions read"):
+                return
+            try:  # conflict or outage: merge what's saved now and try once more
+                data = await self.agent.get_state(SEEN_PATH)
+            except StateError:
+                return
+            self.seen |= {int(x) for x in (data.get("seen") or []) if str(x).isdigit()}
 
     def _pending_sources(self) -> set[int]:
         return {int(s[1]) for v in self.agent.pending.values() if v.get("kind") == "moves" for s in v.get("sources", [])}
@@ -549,7 +571,11 @@ class Watcher:
         """Propose moves from posts since 'since' that aren't in league_moves.json yet. Oldest first, 'cap' proposals per run."""
         cap = cap or env_int("TX_BACKFILL_CAP", 10)
         parse_cap = parse_cap or env_int("TX_BACKFILL_PARSE_CAP", 40)
-        await self.load_seen()
+        try:
+            await self.load_seen()
+        except StateError:
+            return {"scanned": 0, "parsed": 0, "proposals": 0, "duplicates": 0, "no_moves": 0, "more": False,
+                    "missing": False, "state_unavailable": True}
         st = _store(self.agent)
         m = await st.get(force=True)
         stats = {"scanned": 0, "parsed": 0, "proposals": 0, "duplicates": 0, "no_moves": 0, "more": False, "missing": st.missing}
@@ -596,6 +622,9 @@ class Watcher:
 
 
 def backfill_summary(stats: dict, since: dt.datetime) -> str:
+    if stats.get("state_unavailable"):
+        return ("Backfill paused: private bot storage is unavailable, so I can't tell which posts were already read. "
+                "Nothing was proposed. Try again later.")
     lines = [f"Backfill since {since.strftime('%b')} {since.day}: scanned {stats['scanned']} posts, read {stats['parsed']} with the model "
              f"({stats.get('calls', 0)} calls, est \x24{stats.get('cost', 0):.2f}), posted {stats['proposals']} proposals, "
              f"skipped {stats['duplicates']} moves already in league_moves.json."]

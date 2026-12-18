@@ -11,6 +11,7 @@ from discord import app_commands
 
 from . import commands
 from .data import League
+from .state import StateError
 
 log = logging.getLogger("pactbot")
 
@@ -102,7 +103,13 @@ async def run() -> None:
                 now = datetime.now(ZoneInfo("America/New_York"))
                 key = now.date().isoformat()
                 if now.weekday() == 6 and now.hour >= hour and posted != key:
-                    state = await asker.agent.get_state("digest.json") if asker.enabled else {}
+                    try:
+                        state = await asker.agent.get_state("digest.json") if asker.enabled else {}
+                    except StateError:
+                        # Can't tell whether it already went out: skip this round rather than risk a double post.
+                        log.warning("weekly digest skipped: private storage unavailable")
+                        await asyncio.sleep(600)
+                        continue
                     if state.get("last") == key:
                         posted = key
                     else:

@@ -1,7 +1,7 @@
 """Who's who: Discord people <-> league gamertags.
 
 Lookup order for a Discord user:
-  1. a saved link for their Discord account (links.json on the bot-state branch, set with link_gamertag)
+  1. a saved link for their Discord account (links.json in private state, set with link_gamertag)
   2. a saved link for one of their names (username, global name or server nickname)
   3. the league's alias list (league.json "aliases", e.g. "Mr. 2ndHalf" -> EmanDaGawd2140)
   4. a name that is exactly a gamertag once case, spaces and punctuation are ignored
@@ -13,7 +13,11 @@ import logging
 import re
 import time
 
+from .state import StateError
+
 log = logging.getLogger("pactbot.identity")
+
+UNAVAILABLE = "Who's who storage is unavailable right now, so nothing was changed. Try again later."
 PATH = "links.json"
 
 
@@ -104,21 +108,26 @@ def label(display: str, tag: str | None) -> str:
 
 class Identity:
     def __init__(self, agent, league):
-        self.agent = agent      # get_state / put_state on the bot-state branch
+        self.agent = agent      # get_state / put_state (private state repo, see state.py)
         self.league = league
         self.links: dict = {"by_id": {}, "by_name": {}, "seen": {}}
         self.loaded_at = 0.0
         self.dirty = False
         self.flushed_at = 0.0
 
-    async def load(self, force: bool = False) -> None:
+    async def load(self, force: bool = False) -> bool:
+        """False when storage couldn't be read: the links already loaded stay as they are (never emptied)."""
         if not force and time.time() - self.loaded_at < 120:
-            return
-        data = await self.agent.get_state(PATH)
+            return True
+        try:
+            data = await self.agent.get_state(PATH)
+        except StateError:
+            return False
         if isinstance(data, dict) and ("by_id" in data or "by_name" in data or "seen" in data):
             seen = {**data.get("seen", {}), **(self.links.get("seen", {}) if self.dirty else {})}
             self.links = {"by_id": data.get("by_id", {}), "by_name": data.get("by_name", {}), "seen": seen}
         self.loaded_at = time.time()
+        return True
 
     def gamertag(self, user) -> str | None:
         tag = lookup(getattr(user, "id", ""), names_of(user), self.links,
@@ -162,7 +171,8 @@ class Identity:
         if not self.dirty or time.time() - self.flushed_at < 300:
             return
         seen = dict(self.links.get("seen", {}))
-        await self.load(force=True)
+        if not await self.load(force=True):
+            return  # stays dirty; retried on the next flush
         self.links.setdefault("seen", {}).update(seen)
         if await self.agent.put_state(PATH, self.links, "PactBot who's who"):
             self.dirty = False
@@ -176,7 +186,8 @@ class Identity:
         tag = self.league.resolve(gamertag or "")
         if not tag:
             return f"{gamertag!r} isn't a gamertag in the league data. Check the spelling (new players show up after their first box score)."
-        await self.load(force=True)
+        if not await self.load(force=True):
+            return UNAVAILABLE
         if user is not None:
             self.links["by_id"][str(user.id)] = tag
             self.links.setdefault("seen", {})[tag] = {"id": user.id, "name": getattr(user, "display_name", None) or name}
@@ -190,7 +201,8 @@ class Identity:
         return f"Linked {who} → {tag}." + ("" if ok else " (Couldn't save it, so it only lasts until the next restart.)")
 
     async def unlink(self, user, name: str) -> str:
-        await self.load(force=True)
+        if not await self.load(force=True):
+            return UNAVAILABLE
         hit = False
         if user is not None:
             old = self.links["by_id"].pop(str(user.id), None)
