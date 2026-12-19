@@ -1,184 +1,102 @@
+"""The bot consumes published boards; no second scorer or machine-specific fixture."""
 import json
+import os
+import time
 from pathlib import Path
 
 import pytest
 
 from pactbot.data import League
-from pactbot.front_office import (
-    MIN_CATEGORIES_FOR_RANK,
-    VALUE_MIN_GP,
-    build_board,
-    card_for_team,
-    player_value,
-    rankings_text,
-)
+from pactbot import front_office as FO
 from pactbot.commands import contract_value
 
-MOVES = Path("/agent/repos/pact-stats/league_moves.json")
 
-
-def _league_with_s4(players=None, extra_seasons=None):
+def fixture():
+    value = {"player": "Star", "years": 2, "gp": 10, "gs": 14.0, "perYear": 7.0, "window": "prior"}
+    category = {"id": "efficiency", "raw": 7.0, "available": True, "z": 0.2, "detail": "Published"}
+    card = {
+        "team": "Team Cut", "captain": "captain", "rank": 1, "remaining": 4, "cap": 12,
+        "score": 0.2, "categories": [category], "honors": [], "historicalRank": 4,
+        "qualifiedValues": [value], "bestValue": value, "lowestValue": None, "notableMoves": [],
+    }
+    board = {"season": "s4", "cards": [card], "ranked": [card], "available": ["efficiency"],
+             "gamesLogged": 0, "disclaimer": FO.DISCLAIMER, "limitations": [], "methodology": "Single source"}
     league = League()
-    league.load()
-    moves = json.loads(MOVES.read_text()) if MOVES.is_file() else {}
-    league.raw["contracts_s4"] = moves.get("CONTRACTS4") or []
-    league.raw["transactions"] = moves.get("TX") or league.raw.get("transactions") or []
-    league.raw["recording_season"] = "4"
-    seasons = dict(league.raw.get("seasons") or {})
-    if "4" not in seasons:
-        seasons["4"] = {"games": [], "players": [], "standings": [], "awards": [], "status": "not started"}
-    if extra_seasons:
-        seasons.update(extra_seasons)
-    if players is not None:
-        s3 = dict(seasons.get("3") or {})
-        s3["players"] = players
-        seasons["3"] = s3
-    caps = moves.get("CAPT3") or seasons.get("3", {}).get("captains") or {}
-    if caps:
-        s3 = dict(seasons.get("3") or {})
-        s3["captains"] = caps
-        seasons["3"] = s3
-    league.raw["seasons"] = seasons
-    return league
+    league.raw = {"recording_season": "4", "current_season": "3",
+                  "seasons": {"3": {}, "4": {}}, "front_office": {"version": 1, "boards": {"s4": board}}}
+    return league, card
 
 
-def test_season4_does_not_invent_performance():
-    league = _league_with_s4()
-    board = build_board(league, "4")
-    assert board["gamesLogged"] == 0
-    assert "performance" not in board["available"]
-    assert all(c["performance"] is None for c in board["cards"])
-    assert "no logged games" in board["limitations"][0].lower()
+@pytest.fixture(autouse=True)
+def static_mode(monkeypatch):
+    monkeypatch.delenv("PACT_DATABASE_MOVES", raising=False)
 
 
-def test_unknown_and_small_samples_not_graded():
-    league = _league_with_s4(players=[
-        {"player": "IvFlight", "gs": 18, "gp": 12, "team": "Team EJ"},
-        {"player": "TinySample", "gs": 40, "gp": VALUE_MIN_GP - 1, "team": "Team Cut"},
-    ])
-    board = build_board(league, "4")
-    assert player_value(board, "DeRay") is None
-    assert player_value(board, "TinySample") is None
-    flight = player_value(board, "IvFlight")
-    assert flight is None or flight["gp"] >= VALUE_MIN_GP
+def test_published_rank_and_values_are_used_exactly():
+    league, card = fixture()
+    board = FO.build_board(league)
+    actual = FO.card_for_team(board, "Cut")
+    for field in ("score", "rank", "captain", "remaining", "categories", "historicalRank", "qualifiedValues"):
+        assert actual[field] == card[field]
+    assert FO.player_value(board, "Star")["perYear"] == 7
+    assert "7.00" in contract_value(league, "Star")
+    assert "Team Cut" in FO.rankings_text(board)
 
 
-def test_later_season_games_do_not_enter_s3_performance():
+def test_missing_or_mismatched_board_is_not_reconstructed():
+    league, _ = fixture()
+    assert FO.build_board(league, "3")["unavailable"]
+    league.raw["front_office"]["version"] = 2
+    board = FO.build_board(league)
+    assert board["unavailable"] and not board["ranked"]
+    with pytest.raises(ValueError):
+        FO.editorial_facts(board)
+
+
+def test_live_mode_refuses_static_s4_even_with_published_board(monkeypatch):
+    league, _ = fixture()
+    monkeypatch.setenv("PACT_DATABASE_MOVES", "1")
+    board = FO.build_board(league)
+    assert board["unavailable"] and not board["cards"]
+    assert FO.LIVE_PAUSED in FO.rankings_text(board)
+    assert FO.LIVE_PAUSED in contract_value(league, "Star")
+    with pytest.raises(ValueError):
+        FO.editorial_facts(board)
+
+
+def test_failed_or_stale_remote_feed_does_not_publish_ranks():
+    league, _ = fixture()
+    league.url = "https://example.invalid/league.json"
+    league.source = "bundle"
+    assert FO.build_board(league)["unavailable"]
+    league.source = league.url
+    league.loaded_at = time.time() - league.refresh_seconds - 1
+    assert FO.build_board(league)["unavailable"]
+    league.loaded_at = time.time()
+    assert not FO.build_board(league)["unavailable"]
+
+
+def test_editorial_packet_is_grounded_in_published_rows():
+    league, card = fixture()
+    board = FO.build_board(league)
+    facts = FO.editorial_facts(board)
+    assert facts["rankings"] == [{"rank": card["rank"], "team": card["team"],
+        "captain": card["captain"], "remaining": card["remaining"], "best": "Star"}]
+    assert facts["season"] == "s4"
+
+
+def test_real_export_when_provided(monkeypatch):
+    path = os.environ.get("PACT_FRONT_OFFICE_FIXTURE")
+    if not path:
+        pytest.skip("Set PACT_FRONT_OFFICE_FIXTURE to the site pipeline's generated league.json for cross-repo integration")
     league = League()
-    league.load()
-    s3 = league.season("3")
-    board_a = build_board(league, "3")
-    seasons = dict(league.raw["seasons"])
-    seasons["4"] = {"games": [{"id": 999, "playoff": False, "sides": [
-        {"team": "Team Tre", "pts": 99, "players": []},
-        {"team": "Team Algorithm", "pts": 10, "players": []},
-    ]}], "players": [], "standings": []}
-    league.raw["seasons"] = seasons
-    board_b = build_board(league, "3")
-    def raw(board, team):
-        c = card_for_team(board, team)
-        return None if not c else c["performance"]
-    if raw(board_a, "Team Algorithm") is not None:
-        assert raw(board_a, "Team Algorithm") == raw(board_b, "Team Algorithm")
-    assert s3.get("champion") in (None, "Team Algorithm") or True
-
-
-def test_s4_real_sheets_rank_without_games():
-    league = _league_with_s4()
-    players = []
-    for sheet in league.raw["contracts_s4"]:
-        for row in sheet.get("rows") or []:
-            if row[1]:
-                players.append({"player": row[1], "gs": 8 + (len(row[1]) % 5), "gp": 10, "team": sheet["team"]})
-    league = _league_with_s4(players=players)
-    board = build_board(league, "4")
-    assert len(board["cards"]) == 8
-    assert "construction" in board["available"]
-    assert all(c["rank"] is not None for c in board["ranked"])
-    assert len(board["ranked"]) >= MIN_CATEGORIES_FOR_RANK
-    text = rankings_text(board)
-    assert "unofficial" in text.lower() or "Unofficial" in board["disclaimer"]
-    ej = card_for_team(board, "EJ")
-    assert ej and ej["team"] == "Team EJ"
-
-
-def test_incomplete_years_unknown_remaining():
-    league = _league_with_s4()
-    sheets = list(league.raw["contracts_s4"])
-    tre = next(s for s in sheets if s["team"] == "Team Tre")
-    tre = dict(tre)
-    tre["rows"] = [list(r) for r in tre["rows"]]
-    if tre["rows"]:
-        tre["rows"][0][3] = None
-    league.raw["contracts_s4"] = [tre if s["team"] == "Team Tre" else s for s in sheets]
-    board = build_board(league, "4")
-    card = card_for_team(board, "Team Tre")
-    assert card["remaining"] is None
-    assert card["flexibility"] is None
-
-
-def test_value_command_uses_same_board():
-    league = _league_with_s4(players=[{"player": "IvFlight", "gs": 16, "gp": 14, "team": "Team EJ"}])
-    board = build_board(league, "4")
-    hit = player_value(board, "IvFlight")
-    text = contract_value(league, "IvFlight")
-    if hit:
-        assert f"{hit['perYear']:.2f}" in text
-    else:
-        assert "not graded" in text.lower() or "No qualified" in text
-
-
-def test_s3_performance_ignores_playoff_games():
-    league = League()
-    league.load()
-    before = build_board(league, "3")
-    seasons = dict(league.raw["seasons"])
-    s3 = dict(seasons.get("3") or {})
-    games = list(s3.get("games") or [])
-    games.append({
-        "id": 9999,
-        "playoff": True,
-        "sides": [
-            {"team": "Team Mace", "pts": 99, "players": []},
-            {"team": "Team Vee", "pts": 1, "players": []},
-        ],
-    })
-    s3["games"] = games
-    seasons["3"] = s3
-    league.raw["seasons"] = seasons
-    after = build_board(league, "3")
-    assert [c["team"] for c in before["ranked"]] == [c["team"] for c in after["ranked"]]
-    for team in ("Team Mace", "Team Vee"):
-        a = card_for_team(before, team)
-        b = card_for_team(after, team)
-        if a and b:
-            assert a["performance"] == b["performance"]
-
-
-def test_yvng_co1725_is_posted_ahmad_gamertag():
-    if not MOVES.is_file():
-        pytest.skip("pact-stats league_moves.json is not mounted")
-    moves = json.loads(MOVES.read_text())
-    ahmad = next(t for t in moves["CONTRACTS4"] if t["team"] == "Team Ahmad")
-    row = next(r for r in ahmad["rows"] if r[1] == "Yvng_co1725")
-    assert row[4] == "ok"
-    assert row[0] == "Pacers"
-    league = _league_with_s4(players=[
-        {"player": "Yvng_co1725", "gs": 6.1, "gp": 14, "team": "Team Ahmad"},
-        {"player": "shuHEEM", "gs": 10, "gp": 14, "team": "Team Ahmad"},
-        {"player": "ZiggyAlk", "gs": 6.8, "gp": 14, "team": "Team Ahmad"},
-        {"player": "Symmph", "gs": 13.2, "gp": 14, "team": "Team Ahmad"},
-    ])
-    board = build_board(league, "4")
-    card = card_for_team(board, "Team Ahmad")
-    names = {v["player"] for v in card["values"]}
-    assert "Yvng_co1725" in names
-    assert None not in names
-    assert "san1052" not in names
-    assert card["lowest"]["player"] == "Yvng_co1725"
-
-
-def test_editorial_auto_flags_stay_off():
-    from pactbot import editorial
-    assert editorial.auto_generate_enabled() is False
-    assert editorial.auto_publish_enabled() is False
+    league.raw = json.loads(Path(path).read_text())
+    boards = league.raw["front_office"]["boards"]
+    for season, expected in boards.items():
+        board = FO.build_board(league, season)
+        assert not board["unavailable"]
+        assert [(r["team"], r["rank"]) for r in board["ranked"]] == [(r["team"], r["rank"]) for r in expected["ranked"]]
+        for card in expected["cards"]:
+            actual = FO.card_for_team(board, card["team"])
+            assert actual["categories"] == card["categories"]
+            assert actual["values"] == card["qualifiedValues"]

@@ -342,7 +342,7 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
     async def gmrankings(inter: discord.Interaction, season: str | None = None):
         league.maybe_refresh()
         board = FO.build_board(league, season)
-        url = news_link(board["season"], "front-office")
+        url = news_link(board["season"], "office")
         e = discord.Embed(title=f"Season {board['season']} Front Office", description=FO.rankings_text(board)[:3900], color=ORANGE, url=url)
         await inter.response.send_message(embed=e)
 
@@ -352,9 +352,9 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
         league.maybe_refresh()
         board = FO.build_board(league, season)
         card = FO.card_for_team(board, team)
-        url = news_link(board["season"], "front-office")
+        url = news_link(board["season"], "office")
         if not card:
-            await inter.response.send_message(embed=discord.Embed(title="Front Office", description=f"No posted captain desk for **{team}**.", color=ORANGE, url=url))
+            await inter.response.send_message(embed=discord.Embed(title="Front Office", description=board["reason"] if board.get("unavailable") else f"No posted captain desk for **{team}**.", color=ORANGE, url=url))
             return
         e = discord.Embed(title=f"Front Office · {card['team']}", description=FO.office_text(card, board)[:3900], color=ORANGE, url=url)
         await inter.response.send_message(embed=e)
@@ -507,6 +507,8 @@ def simulate_trade(league: League, team_a: str, players_a: str, team_b: str, pla
 def contract_value(league: League, name: str) -> str:
     from . import front_office as FO
     board = FO.build_board(league, None)
+    if board.get("unavailable") and board["season"] == "4" and FO.database_moves_enabled():
+        return "Contract value unavailable. " + board["reason"]
     hit = FO.player_value(board, name)
     sheet = next((book for book in _books(league) for row in book.get("rows", []) if _active(row) and name in (row[0], row[1])), None)
     row = next((row for row in (sheet or {}).get("rows", []) if _active(row) and name in (row[0], row[1])), None)
@@ -525,9 +527,7 @@ def contract_value(league: League, name: str) -> str:
         deal = f"{sheet['team']} · {row[2]}"
     if not line:
         return f"{deal}\nNo qualified value. Need a verified gamertag, posted years, and {FO.VALUE_MIN_GP}+ games in the production window."
-    years = _remaining(row) if row else None
-    per_year = f"{line['pts'] / years:.1f} points per remaining year" if years else "Years not posted"
-    return f"{deal}\nSeason {season}: {fmt(line['pts'])} pts, {fmt(line['reb'])} reb, {fmt(line['ast'])} ast, grade {line['grd']}.\n{per_year}. Unofficial Front Office value was not graded."
+    return f"{deal}\nSeason {season}: {fmt(line['pts'])} pts, {fmt(line['reb'])} reb, {fmt(line['ast'])} ast, grade {line['grd']}.\nUnofficial Front Office value was not graded."
 
 
 def rivalry_text(league: League, a: str, b: str) -> str:
@@ -590,3 +590,4 @@ def award_race(league: League) -> str:
     lines = [f"Season {season} awards are not posted. Game Score leaders:"]
     lines += [f"`{i}.` **{p['player']}** {fmt(p['gs'])} · {p['team']}" for i, p in enumerate(leaders, 1)]
     return "\n".join(lines)
+
