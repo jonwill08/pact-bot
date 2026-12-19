@@ -361,3 +361,28 @@ def test_rollback_sql_drops_retry_columns_only():
             assert "delivery_attempts" not in cols
             assert conn.execute("SELECT count(*) FROM pact_private.bot_state").fetchone()[0] == 0
             assert conn.execute("SELECT season FROM pact_private.seasons WHERE season='s4'").fetchone()[0] == "s4"
+
+
+def test_confirmed_bench_refunds_tokens_and_survives_another_signing(monkeypatch):
+    from pactbot.league_moves_db import load_sheet
+
+    with LocalPostgres() as pg:
+        apply_schema(pg.uri)
+        enable_db(monkeypatch, pg.uri)
+        with psycopg.connect(pg.uri) as conn:
+            conn.execute("UPDATE pact_private.contracts SET status='benched', "
+                         "roster_status='bench', bench_status='commissioner_benched' "
+                         "WHERE player_id='p-demo'")
+        sheet = asyncio.run(load_sheet(pg.uri))
+        team = M.team_obj(sheet, "Team Demo")
+        assert M.limits(team, "DemoCap")["players"] == 0
+        assert M.tokens_used(team, "DemoCap") == 0
+        ag, chan = make_agent(pg.uri)
+        _, mid = post_sign(ag, chan, [SIGN_DEMO])
+        asyncio.run(T.react(ag, mid, "✅"))
+        assert counts(pg.uri)["used"]["team-demo"] == 1
+        with psycopg.connect(pg.uri) as conn:
+            assert conn.execute(
+                "SELECT status, roster_status, bench_status, years_left "
+                "FROM pact_private.contracts WHERE player_id='p-demo'"
+            ).fetchone() == ("benched", "bench", "commissioner_benched", 2)

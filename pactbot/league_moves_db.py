@@ -141,6 +141,7 @@ async def load_sheet_conn(conn, season: str) -> dict | None:
         (season,),
     )).fetchall()
 
+    benches: dict[str, list[str]] = {}
     by_team: dict[str, list] = {t["name"]: [] for t in teams}
     for row in contracts:
         team_name = next((t["name"] for t in teams if t["team_id"] == row["team_id"]), None)
@@ -149,6 +150,8 @@ async def load_sheet_conn(conn, season: str) -> dict | None:
         display = row.get("display_name") or row.get("gamertag")
         gamertag = row.get("gamertag")
         if _active_contract(row["status"]):
+            if row.get("bench_status") == "commissioner_benched":
+                benches.setdefault(team_name, []).append(M.norm(gamertag))
             by_team[team_name].append([
                 display, gamertag, _deal_from_contract(row),
                 M.years_text(row.get("years_left")),
@@ -197,6 +200,7 @@ async def load_sheet_conn(conn, season: str) -> dict | None:
             "cap": team.get("cap"),
             "note": "",
             "rows": by_team.get(team["name"], []),
+            "_confirmed_benches": benches.get(team["name"], []),
             "fix": "",
         })
     free_agents = [
@@ -404,6 +408,7 @@ async def persist_sheet(conn, season: str, before: dict, after: dict) -> None:
     by_name, _ = await _team_maps(conn, season)
     captains = after.get("CAPT3") or {}
     previous_team: dict[str, str] = {}
+    confirmed = set()
     for team in M.book(before):
         tid = by_name.get(team["team"])
         if not tid:
@@ -412,6 +417,8 @@ async def persist_sheet(conn, season: str, before: dict, after: dict) -> None:
             key = M.norm(row[1] or row[0])
             if key and M.active(row):
                 previous_team[key] = tid
+                if key in team.get("_confirmed_benches", ()):
+                    confirmed.add((tid, key))
 
     chosen: dict[str, tuple[str, list]] = {}
     for team in M.book(after):
@@ -448,21 +455,25 @@ async def persist_sheet(conn, season: str, before: dict, after: dict) -> None:
         if prior == tid:
             prior = None
         payload = _contract_from_sheet_row(row, tid, player_id, season, prior)
+        # Sheet rows do not encode commissioner status. Preserve it on retained contracts.
+        bench = (tid, key) in confirmed and M.active(row)
+        if bench:
+            payload.update(status="benched", roster_status="bench")
         await conn.execute(
             "INSERT INTO pact_private.contracts("
             "contract_id, season, player_id, team_id, years_left, status, option_type, no_trade, "
             "guaranteed_starter, reserve, roster_status, bench_status, prior_team_id, unresolved_flags"
-            ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NULL, %s, %s) "
+            ") VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (season, player_id) DO UPDATE SET "
             "team_id = EXCLUDED.team_id, years_left = EXCLUDED.years_left, status = EXCLUDED.status, "
             "option_type = EXCLUDED.option_type, no_trade = EXCLUDED.no_trade, "
             "guaranteed_starter = EXCLUDED.guaranteed_starter, reserve = EXCLUDED.reserve, "
-            "roster_status = EXCLUDED.roster_status, prior_team_id = COALESCE(EXCLUDED.prior_team_id, pact_private.contracts.prior_team_id), "
+            "bench_status = EXCLUDED.bench_status, roster_status = EXCLUDED.roster_status, prior_team_id = COALESCE(EXCLUDED.prior_team_id, pact_private.contracts.prior_team_id), "
             "unresolved_flags = EXCLUDED.unresolved_flags",
             (
                 payload["contract_id"], season, player_id, tid, payload["years_left"], payload["status"],
                 payload["option_type"], payload["no_trade"], payload["guaranteed_starter"], payload["reserve"],
-                payload["roster_status"], payload["prior_team_id"], payload["unresolved_flags"],
+                payload["roster_status"], "commissioner_benched" if bench else None, payload["prior_team_id"], payload["unresolved_flags"],
             ),
         )
         avail = "signed" if _active_contract(payload["status"]) else "available"

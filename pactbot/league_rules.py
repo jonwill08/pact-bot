@@ -214,10 +214,9 @@ def evaluate_team(team: dict, context: dict) -> list[dict]:
         gamertag = row.get("gamertag")
         is_captain = bool(captain) and norm(gamertag) == norm(captain)
         years = row.get("years_left") or 0
-        if not is_captain:
-            tokens += int(years)
         benched = row.get("bench_status") == "commissioner_benched"
         if not is_captain and not benched:
+            tokens += int(years)
             roster += 1
         deal = row.get("deal") or ""
         kind = row.get("option") or option_kind(deal)
@@ -244,7 +243,7 @@ def evaluate_team(team: dict, context: dict) -> list[dict]:
         findings.append({
             "code": "posted_used_mismatch",
             "team": name,
-            "detail": f"Posted used {posted} differs from {tokens} years left, captain excluded.",
+            "detail": f"Posted used {posted} differs from {tokens} years left, captain and confirmed benches excluded.",
         })
     if roster > ROSTER_MAX:
         findings.append({

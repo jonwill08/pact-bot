@@ -36,7 +36,7 @@
         "team": "Team Demo",
         "captain": "DemoCap",
         "cap": 12,
-        "used": 4,
+        "used": 3,
         "contracts": [
           {"display": "DemoCap", "gamertag": "DemoCap", "deal": "2 yrs", "years_left": 2, "status": "active", "note": "", "sheet_status": "ok"},
           {"display": "A", "gamertag": "PlayerA", "deal": "1 yr", "years_left": 1, "status": "active", "note": "", "sheet_status": "ok"},
