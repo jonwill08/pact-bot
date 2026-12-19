@@ -35,7 +35,7 @@ def load_s4_source() -> dict:
         return {"TX": [], "CONTRACTS4": [], "FREE_AGENTS": []}
     return json.loads(SOURCE_PATH.read_text())
 
-DEFAULT_DESKS = {"algorithm-repeat": "historian", "ivflight-trade": "insider", "remaining-free-agents": "insider", "roster-construction": "analyst", "most-to-prove": "hater"}
+DEFAULT_DESKS = {"algorithm-repeat": "historian", "ivflight-trade": "insider", "remaining-free-agents": "insider", "roster-construction": "analyst", "most-to-prove": "hater", "fraud-watch": "hater"}
 _GENERATION_LOCK = asyncio.Lock()
 
 SETTINGS_AUTO_GENERATE = "auto_generate"
@@ -75,6 +75,33 @@ async def current_offseason_facts(angle: str) -> dict:
     if not facts:
         raise ValueError("No verified facts for that angle")
     return facts
+
+
+async def facts_for_angle(angle: str) -> dict:
+    if angle == "fraud-watch":
+        from .data import League
+        from .rankings import fraud_items
+        from .editorial_facts import fact_hash
+        league = League(url=os.environ.get("LEAGUE_DATA_URL") or None)
+        league.load()
+        col = fraud_items(league)
+        if not col.get("ready"):
+            raise ValueError(col.get("reason") or "Fraud Watch needs logged games.")
+        facts = {
+            "angle": "fraud-watch",
+            "kind": "column",
+            "season": f"s{col['season']}" if str(col["season"]).isdigit() else col["season"],
+            "sample_size": col["sample_size"],
+            "disclaimer": col["reason"],
+            "items": col["items"],
+            "related_players": [],
+            "related_teams": [],
+            "event_ids": [f"fraud-watch:s{col['season']}"],
+            "unknown": ["Fraud Watch is opinion from logged stats. It is not an official rating or badge."],
+        }
+        facts["hash"] = fact_hash({k: facts[k] for k in facts if k != "hash"})
+        return facts
+    return await current_offseason_facts(angle)
 
 
 def auto_generate_enabled(env=None) -> bool:
@@ -184,6 +211,13 @@ def fallback_article(desk: str, facts: dict) -> dict:
             {"kind": "fact", "text": facts.get("roster_rule") or ""},
             {"kind": "fact", "text": sample},
         ]
+    elif facts.get("angle") == "fraud-watch":
+        items = facts.get("items") or []
+        headline = "Fraud Watch is open. Nobody gets a trophy for this."
+        dek = facts.get("disclaimer") or "Opinion from logged stats. Not an official rating."
+        paras = [{"kind": "fact", "text": str(x)} for x in items] or [{"kind": "fact", "text": "No Fraud Watch item cleared the sample this time."}]
+        paras.append({"kind": "opinion", "text": "That is basketball trash talk from the ledger, not a badge."})
+        paras.append({"kind": "fact", "text": sample})
     elif facts.get("angle") == "most-to-prove":
         names = [p["gamertag"] for p in facts.get("players") or []]
         headline = "The Season 4 names with the most to prove."

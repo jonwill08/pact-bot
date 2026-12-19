@@ -21,6 +21,7 @@ ANGLE_TITLES = {
     "remaining-free-agents": "Players still in free agency",
     "roster-construction": "Season 4 roster construction",
     "most-to-prove": "Players with the most to prove",
+    "fraud-watch": "Fraud Watch",
 }
 
 

@@ -17,6 +17,7 @@ ANGLES = [
     "remaining-free-agents",
     "roster-construction",
     "most-to-prove",
+    "fraud-watch",
 ]
 
 
@@ -33,7 +34,7 @@ def setup(tree: app_commands.CommandTree, guild: discord.Object) -> None:
             return
         await inter.response.defer(ephemeral=True)
         try:
-            facts = await editorial.current_offseason_facts(angle)
+            facts = await editorial.facts_for_angle(angle)
             desk = desk or editorial.DEFAULT_DESKS.get(angle, "reporter")
             row = await editorial.generate_for_facts(desk, facts, store=editorial.EditorialStore())
             label = "Already saved" if row.get("duplicate") else "Drafted for review"
