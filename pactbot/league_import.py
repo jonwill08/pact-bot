@@ -113,7 +113,17 @@ def verify_pin(source_dir: Path, source_rev: str) -> dict[str, str]:
         raise ImportError_("source checkout does not match the pinned revision")
     if not head and source_rev == PINNED_SOURCE_REV:
         raise ImportError_("pinned live source must be a git checkout of the recorded revision")
-    return source_hashes(source_dir)
+    hashes = source_hashes(source_dir)
+    if head:
+        # Compare the actual import bytes against the commit, independent of the index.
+        for rel, digest in hashes.items():
+            blob = subprocess.run(
+                ["git", "-C", str(source_dir), "cat-file", "blob", f"{head}:{rel}"],
+                capture_output=True,
+            )
+            if blob.returncode or hashlib.sha256(blob.stdout).hexdigest() != digest:
+                raise ImportError_(f"source file differs from pinned revision: {rel}")
+    return hashes
 
 
 def _extract_const(source: str, name: str):
@@ -510,7 +520,7 @@ def import_facts(conn, facts: dict) -> dict:
     cur = conn.cursor()
     cur.execute(
         "INSERT INTO pact_private.seasons(season, status, published, schema_version, revision) "
-        "VALUES (%s, 'in_progress', false, 1, 0)",
+        "VALUES (%s, 'offseason', false, 1, 0)",
         (SEASON,),
     )
     for player in facts["players"].values():

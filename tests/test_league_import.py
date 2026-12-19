@@ -1,6 +1,7 @@
 """B2 dry-run import and rule fixtures. Disposable local Postgres only."""
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 import psycopg
@@ -11,6 +12,7 @@ from pactbot.league_import import (
     comparison_view,
     require_local_database,
     run_import,
+    verify_pin,
 )
 from pactbot.league_rules import evaluate_team
 from tests.test_league_schema import LocalPostgres
@@ -74,6 +76,9 @@ def test_import_twice_does_not_replay_historical_moves():
         assert first["comparison"]["transactions"] == ["tx001", "tx002"]
 
         with psycopg.connect(pg.uri) as conn:
+            assert conn.execute(
+                "SELECT status FROM pact_private.seasons WHERE season = 's4'"
+            ).fetchone() == ("offseason",)
             years = conn.execute(
                 "SELECT years_left FROM pact_private.contracts WHERE season = 's4' AND unresolved_flags @> ARRAY['pending_resign']"
             ).fetchone()
@@ -142,3 +147,28 @@ def test_returning_deal_text_stays_pending(tmp_path):
         if contract["gamertag"] == "Returner"
     )
     assert "pending_resign" in row["unresolved"]
+
+
+def test_pin_rejects_staged_and_unstaged_source_changes(tmp_path):
+    source = shutil.copytree(SOURCE, tmp_path / "stats")
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "-C", str(source), *args], check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    git("init", "-q")
+    git("add", ".")
+    git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "Pinned source")
+    revision = git("rev-parse", "HEAD")
+    (source / "unrelated.txt").write_text("ignored")
+    assert verify_pin(source, revision)["league_moves.json"]
+
+    with (source / "league_moves.json").open("a") as file:
+        file.write("\n")
+    with pytest.raises(ImportError_, match="league_moves.json"):
+        verify_pin(source, revision)
+    git("add", "league_moves.json")
+    with pytest.raises(ImportError_, match="league_moves.json"):
+        verify_pin(source, revision)
