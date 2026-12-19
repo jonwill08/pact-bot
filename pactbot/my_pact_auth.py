@@ -20,6 +20,7 @@ SESSION_KEYS = (
     "team_id",
     "roster_status",
     "is_captain",
+    "is_admin",
     "captain_team_id",
     "captain_team_name",
     "preferences",

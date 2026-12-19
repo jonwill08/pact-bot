@@ -21,6 +21,8 @@ MIG_002 = (ROOT / "migrations/002_league_schema.sql").read_text()
 MIG_003 = (ROOT / "migrations/003_database_moves.sql").read_text()
 MIG_004 = (ROOT / "migrations/004_my_pact_auth.sql").read_text()
 MIG_004_DOWN = (ROOT / "migrations/004_my_pact_auth_rollback.sql").read_text()
+MIG_007 = (ROOT / "migrations/007_site_admin.sql").read_text()
+MIG_007_DOWN = (ROOT / "migrations/007_site_admin_rollback.sql").read_text()
 AUTH_STUB = (ROOT / "tests/fixtures/my_pact_auth_stub.sql").read_text()
 SIGNED_OUT = json.loads((ROOT / "tests/fixtures/my_pact_session_signed_out.json").read_text())
 LINKED = json.loads((ROOT / "tests/fixtures/my_pact_session_linked.json").read_text())
@@ -52,6 +54,7 @@ async def apply_auth_stack(conn, league=True):
         await conn.execute(MIG_002)
         await conn.execute(MIG_003)
     await conn.execute(MIG_004)
+    await conn.execute(MIG_007)
 
 
 async def seed_auth_users(conn):
@@ -177,6 +180,18 @@ async def exercise(uri):
         }
         assert captain["preferences"]["favorite_player_id"] is None
         assert captain["is_captain"] is True
+        assert captain["is_admin"] is False
+
+        await conn.execute(
+            "INSERT INTO pact_private.site_admins(discord_id) VALUES (%s)",
+            (DISCORD_PLAYER,),
+        )
+        admin = await session_for(conn, USER_PLAYER)
+        assert_private(admin)
+        assert admin["is_admin"] is True
+        assert admin["is_captain"] is False
+        assert admin["gamertag"] == "DemoWing"
+        await conn.execute("DELETE FROM pact_private.site_admins WHERE discord_id = %s", (DISCORD_PLAYER,))
 
         await as_user(conn, USER_CAPTAIN)
         try:
@@ -197,6 +212,7 @@ async def exercise(uri):
         assert player["gamertag"] == "DemoWing"
         assert player["player_id"] == "p2"
         assert player["is_captain"] is False
+        assert player["is_admin"] is False
         assert player["captain_team_id"] is None
         assert player["team_id"] == "t1"
         assert player["preferences"]["favorite_player_id"] is None
@@ -233,6 +249,7 @@ async def exercise(uri):
 
         await permission_checks(conn)
 
+        await conn.execute(MIG_007_DOWN)
         await conn.execute(MIG_004_DOWN)
         cur = await conn.execute("SELECT to_regclass('public.my_pact_preferences')")
         assert (await cur.fetchone())[0] is None
@@ -396,6 +413,7 @@ async def imported_captain(uri):
         await conn.execute(AUTH_STUB)
         await conn.execute(MIG_003)
         await conn.execute(MIG_004)
+        await conn.execute(MIG_007)
         captain_row = await fetch_dicts(
             conn,
             "SELECT ts.captain_player_id, ts.captain_gamertag, p.gamertag "
