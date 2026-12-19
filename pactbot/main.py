@@ -41,10 +41,9 @@ async def run() -> None:
     client = discord.Client(intents=intents)
     tree = app_commands.CommandTree(client)
     guild = discord.Object(id=guild_id)
-    commands.setup(tree, league, guild, site)
-
     from .ask import Asker
     asker = Asker(client, league)
+    commands.setup(tree, league, guild, site, asker.agent.ids)
     from . import link_requests
     link_requests.setup(tree, guild, asker, league)
     if asker.enabled:

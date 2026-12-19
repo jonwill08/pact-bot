@@ -2,7 +2,7 @@
 
 One Python process that does two jobs:
 
-1. **A Discord bot for the league** with slash commands: `/stats`, `/standings`, `/leaders`, `/boxscore`, `/awards`, `/roster`, `/site`.
+1. **A Discord bot for the league** with slash commands: `/stats`, `/standings`, `/leaders`, `/boxscore`, `/awards`, `/roster`, `/site`, `/me`, `/compare`, `/scout`, `/trade`, `/value`, `/rivalry`, `/receipts`, `/legacy`, `/mvp`.
 2. **A read-only MCP connector for Claude**, so Claude can read league channels and box score screenshots from any chat, without your computer being on.
 
 All stats come from one file, `data/league.json`. Claude updates that file after each game; the bot re-reads it every 10 minutes.

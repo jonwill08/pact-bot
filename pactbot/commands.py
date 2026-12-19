@@ -1,5 +1,7 @@
-"""Slash commands for the league: /stats, /standings, /leaders, /boxscore, /awards, /roster, /site."""
+"""Slash commands for the league, including the Season 4 player and trade commands."""
 from __future__ import annotations
+
+import re
 
 import discord
 from discord import app_commands
@@ -58,7 +60,7 @@ def stats_embed(league: League, name: str, season: str | None, site: str) -> dis
     return e
 
 
-def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object, site: str) -> None:
+def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object, site: str, identity=None) -> None:
 
     async def player_autocomplete(_: discord.Interaction, current: str):
         league.maybe_refresh()
@@ -165,3 +167,329 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
     @tree.command(name="site", description="Link to the full stats site", guild=guild)
     async def site_cmd(inter: discord.Interaction):
         await inter.response.send_message(site or "No site link configured.")
+
+    async def missing_player(inter: discord.Interaction, player: str):
+        await inter.response.send_message(f"Couldn't find a player called **{player}**.", ephemeral=True)
+
+    @tree.command(name="me", description="Your personal statistics", guild=guild)
+    async def me(inter: discord.Interaction):
+        league.maybe_refresh()
+        found = None
+        if identity is not None:
+            await identity.load()
+            found = identity.gamertag(inter.user)
+        if not found:
+            names = [n for n in (getattr(inter.user, "display_name", None), getattr(inter.user, "global_name", None), inter.user.name) if n]
+            found = next((league.resolve(n) for n in names if league.resolve(n)), None)
+        if not found:
+            await inter.response.send_message("I couldn't match your Discord name to a gamertag. Use /stats with your gamertag.", ephemeral=True)
+            return
+        await inter.response.send_message(embed=stats_embed(league, found, None, site))
+
+    @tree.command(name="compare", description="Compare two players", guild=guild)
+    @app_commands.autocomplete(player_a=player_autocomplete, player_b=player_autocomplete)
+    async def compare(inter: discord.Interaction, player_a: str, player_b: str):
+        league.maybe_refresh()
+        a, b = league.resolve(player_a), league.resolve(player_b)
+        if not a:
+            await missing_player(inter, player_a)
+            return
+        if not b:
+            await missing_player(inter, player_b)
+            return
+        await inter.response.send_message(embed=compare_embed(league, a, b, site))
+
+    async def team_autocomplete_any(_: discord.Interaction, current: str):
+        league.maybe_refresh()
+        teams = sorted({t for s in league.seasons() for t in league.season(s).get("rosters", {})})
+        return [app_commands.Choice(name=t, value=t) for t in teams if current.lower() in t.lower()][:25]
+
+    @tree.command(name="scout", description="Opponent scouting report", guild=guild)
+    @app_commands.autocomplete(team=team_autocomplete_any)
+    async def scout(inter: discord.Interaction, team: str):
+        league.maybe_refresh()
+        report = scout_report(league, team)
+        if not report:
+            await inter.response.send_message(f"No team called **{team}**.", ephemeral=True)
+            return
+        await inter.response.send_message(embed=discord.Embed(title=f"Scout · {report['team']}", description=report["text"], color=ORANGE, url=site or None))
+
+    @tree.command(name="trade", description="Simulate a trade against the posted contract sheets", guild=guild)
+    @app_commands.describe(team_a="First team", players_a="Players leaving the first team, comma-separated", team_b="Second team", players_b="Players leaving the second team, comma-separated")
+    @app_commands.autocomplete(team_a=team_autocomplete_any, team_b=team_autocomplete_any)
+    async def trade(inter: discord.Interaction, team_a: str, players_a: str, team_b: str, players_b: str):
+        league.maybe_refresh()
+        result = simulate_trade(league, team_a, players_a, team_b, players_b)
+        await inter.response.send_message(embed=discord.Embed(title="Trade check", description=result, color=ORANGE, url=site or None))
+
+    @tree.command(name="value", description="Contract value from posted years and recent production", guild=guild)
+    @app_commands.autocomplete(player=player_autocomplete)
+    async def value(inter: discord.Interaction, player: str):
+        league.maybe_refresh()
+        name = league.resolve(player)
+        if not name:
+            await missing_player(inter, player)
+            return
+        await inter.response.send_message(embed=discord.Embed(title=f"Value · {name}", description=contract_value(league, name), color=ORANGE, url=site or None))
+
+    @tree.command(name="rivalry", description="Head-to-head history between two players", guild=guild)
+    @app_commands.autocomplete(player_a=player_autocomplete, player_b=player_autocomplete)
+    async def rivalry(inter: discord.Interaction, player_a: str, player_b: str):
+        league.maybe_refresh()
+        a, b = league.resolve(player_a), league.resolve(player_b)
+        if not a:
+            await missing_player(inter, player_a)
+            return
+        if not b:
+            await missing_player(inter, player_b)
+            return
+        await inter.response.send_message(embed=discord.Embed(title=f"{a} vs {b}", description=rivalry_text(league, a, b), color=ORANGE, url=site or None))
+
+    @tree.command(name="receipts", description="Fact-check a claimed stat line", guild=guild)
+    @app_commands.describe(player="Gamertag", stat="pts, reb, ast, stl, blk, or gp", claimed="The number someone claimed")
+    @app_commands.choices(stat=[app_commands.Choice(name=k, value=k) for k in ("pts", "reb", "ast", "stl", "blk", "gp")])
+    @app_commands.autocomplete(player=player_autocomplete)
+    async def receipts(inter: discord.Interaction, player: str, stat: app_commands.Choice[str], claimed: float):
+        league.maybe_refresh()
+        name = league.resolve(player)
+        if not name:
+            await missing_player(inter, player)
+            return
+        await inter.response.send_message(embed=discord.Embed(title=f"Receipts · {name}", description=receipt_text(league, name, stat.value, claimed), color=ORANGE, url=site or None))
+
+    @tree.command(name="legacy", description="All-time rankings", guild=guild)
+    @app_commands.choices(stat=[app_commands.Choice(name=v[0], value=k) for k, v in STATS.items() if k in ("pts", "reb", "ast", "stl", "blk")])
+    async def legacy(inter: discord.Interaction, stat: app_commands.Choice[str] | None = None):
+        league.maybe_refresh()
+        key = stat.value if stat else "pts"
+        label = stat.name if stat else "Points"
+        rows = career_leaders(league, key)
+        desc = "\n".join(f"`{i}.` **{name}** {total:.0f}" for i, (name, total) in enumerate(rows, 1))
+        await inter.response.send_message(embed=discord.Embed(title=f"All-time {label}", description=desc or "No career totals yet.", color=ORANGE, url=site or None))
+
+    @tree.command(name="mvp", description="Award race update", guild=guild)
+    async def mvp(inter: discord.Interaction):
+        league.maybe_refresh()
+        await inter.response.send_message(embed=discord.Embed(title="Award race", description=award_race(league), color=ORANGE, url=site or None))
+
+
+def _season_for_stats(league: League) -> str:
+    season = league.current
+    if league.season(season).get("players"):
+        return season
+    seasons = league.seasons()
+    return seasons[-2] if len(seasons) > 1 else season
+
+
+def compare_embed(league: League, a: str, b: str, site: str) -> discord.Embed:
+    season = _season_for_stats(league)
+    e = discord.Embed(title=f"{a} vs {b}", description=f"Season {season} regular season", color=ORANGE, url=site or None)
+    for name in (a, b):
+        line = league.player_line(name, season)
+        if not line:
+            e.add_field(name=name, value="No stats yet.", inline=True)
+            continue
+        e.add_field(
+            name=name,
+            value=(f"{line['gp']} GP\n{fmt(line['pts'])} pts · {fmt(line['reb'])} reb · {fmt(line['ast'])} ast\n"
+                   f"FG {fmt(line['fg'], True)} · grade {line['grd']}"),
+            inline=True,
+        )
+    return e
+
+
+def scout_report(league: League, team: str) -> dict | None:
+    season = _season_for_stats(league)
+    upcoming = league.seasons()[-1]
+    sheet = _sheet(league, team) if league.raw.get("contracts_s4") and not league.season(upcoming).get("players") else None
+    if sheet:
+        match = sheet["team"]
+        players = [row[1] for row in sheet.get("rows", []) if _active(row) and row[1]]
+    else:
+        rosters = league.season(season).get("rosters") or league.season().get("rosters") or {}
+        match = next((name for name in rosters if name.lower() == team.lower()), None)
+        if not match:
+            return None
+        players = rosters[match]
+    rows = []
+    for player in players:
+        line = league.player_line(player, season)
+        if line:
+            rows.append(line)
+    rows.sort(key=lambda p: p.get("pts") or 0, reverse=True)
+    if not rows:
+        text = "No box scores for this roster yet."
+    else:
+        text = "\n".join(f"**{p['player']}** {fmt(p['pts'])} pts · {fmt(p['reb'])} reb · {fmt(p['ast'])} ast · grade {p['grd']}" for p in rows[:6])
+    return {"team": match, "text": text}
+
+
+def _books(league: League) -> list:
+    return league.raw.get("contracts_s4") or league.raw.get("contracts") or []
+
+
+def _sheet(league: League, team: str) -> dict | None:
+    return next((book for book in _books(league) if str(book.get("team", "")).lower() == team.lower()), None)
+
+
+def _years(text: str | None) -> int | None:
+    if not text:
+        return None
+    left = re.search(r"\((\d+)\s*left\)", text, re.I)
+    if left:
+        return int(left.group(1))
+    match = re.search(r"(\d+)\s*yrs?", text, re.I)
+    return int(match.group(1)) if match else None
+
+
+def _remaining(row: list) -> int | None:
+    posted = row[3] if len(row) > 3 else None
+    return _years(posted) or _years(row[2] if len(row) > 2 else None)
+
+
+def _active(row: list) -> bool:
+    deal = str(row[2] if len(row) > 2 else "")
+    if re.match(r"(traded|released|expired)\b", deal, re.I):
+        return False
+    return bool(row[1] or row[0]) and _remaining(row) is not None
+
+
+def _label(row: list) -> str:
+    return row[1] or row[0]
+
+
+def _names(raw: str) -> list[str]:
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def _find_row(league: League, rows: list, query: str) -> list | None:
+    wanted = {query.lower()}
+    resolved = league.resolve(query)
+    if resolved:
+        wanted.add(resolved.lower())
+    for row in rows:
+        labels = [str(part).lower() for part in (row[0], row[1]) if part]
+        if wanted & set(labels):
+            return row
+    return None
+
+
+def simulate_trade(league: League, team_a: str, players_a: str, team_b: str, players_b: str) -> str:
+    sheet_a, sheet_b = _sheet(league, team_a), _sheet(league, team_b)
+    if not sheet_a or not sheet_b:
+        return "Both teams need a posted contract sheet."
+    active_a = [row for row in sheet_a.get("rows", []) if _active(row)]
+    active_b = [row for row in sheet_b.get("rows", []) if _active(row)]
+    outgoing_a, outgoing_b, problems = [], [], []
+    for query in _names(players_a):
+        row = _find_row(league, active_a, query)
+        if not row:
+            problems.append(f"{query} is not on {sheet_a['team']}.")
+        else:
+            outgoing_a.append(row)
+    for query in _names(players_b):
+        row = _find_row(league, active_b, query)
+        if not row:
+            problems.append(f"{query} is not on {sheet_b['team']}.")
+        else:
+            outgoing_b.append(row)
+    if problems:
+        return "\n".join(problems)
+    if not outgoing_a and not outgoing_b:
+        return "Name at least one player to trade."
+    next_a = [row for row in active_a if row not in outgoing_a] + outgoing_b
+    next_b = [row for row in active_b if row not in outgoing_b] + outgoing_a
+    notes = []
+    for row in outgoing_a + outgoing_b:
+        if re.search(r"\bNTC\b", str(row[2]), re.I):
+            notes.append(f"{_label(row)} has a no-trade clause.")
+    for team, roster, cap in (
+        (sheet_a["team"], next_a, sheet_a.get("cap")),
+        (sheet_b["team"], next_b, sheet_b.get("cap")),
+    ):
+        if len(roster) < 4 or len(roster) > 6:
+            notes.append(f"{team} would have {len(roster)} players. Rosters must stay between 4 and 6.")
+        used = sum(_remaining(row) or 0 for row in roster)
+        if cap is not None and used > cap:
+            notes.append(f"{team} would use {used} of {cap} tokens.")
+    if not notes:
+        notes.append("Roster size and token totals fit the posted sheets. Option and starter limits still need a commissioner check.")
+    return "\n".join(notes)
+
+
+def contract_value(league: League, name: str) -> str:
+    sheet = next((book for book in _books(league) for row in book.get("rows", []) if _active(row) and name in (row[0], row[1])), None)
+    row = next((row for row in (sheet or {}).get("rows", []) if _active(row) and name in (row[0], row[1])), None)
+    season = _season_for_stats(league)
+    line = league.player_line(name, season)
+    if not row:
+        deal = "No posted Season 4 contract."
+    else:
+        deal = f"{sheet['team']} · {row[2]}"
+    if not line:
+        return f"{deal}\nNo recent box-score line to compare."
+    years = _remaining(row) if row else None
+    per_year = f"{line['pts'] / years:.1f} points per remaining year" if years else "Years not posted"
+    return f"{deal}\nSeason {season}: {fmt(line['pts'])} pts, {fmt(line['reb'])} reb, {fmt(line['ast'])} ast, grade {line['grd']}.\n{per_year}."
+
+
+def rivalry_text(league: League, a: str, b: str) -> str:
+    wins = {a: 0, b: 0}
+    games = 0
+    for season in league.seasons():
+        for game in league.games(season):
+            sides = game.get("sides") or []
+            if len(sides) != 2:
+                continue
+            names = [{p["p"] for p in side.get("players", [])} for side in sides]
+            if a in names[0] and b in names[1]:
+                left, right = 0, 1
+            elif a in names[1] and b in names[0]:
+                left, right = 1, 0
+            else:
+                continue
+            games += 1
+            if sides[left].get("pts", 0) > sides[right].get("pts", 0):
+                wins[a] += 1
+            elif sides[right].get("pts", 0) > sides[left].get("pts", 0):
+                wins[b] += 1
+    if not games:
+        return "They have not appeared on opposite sides of a recorded game."
+    return f"{games} games on opposite sides.\n**{a}** {wins[a]} · **{b}** {wins[b]}."
+
+
+def receipt_text(league: League, name: str, stat: str, claimed: float) -> str:
+    season = _season_for_stats(league)
+    line = league.player_line(name, season)
+    if not line or line.get(stat) is None:
+        return f"No Season {season} {stat} line for {name}."
+    actual = line[stat]
+    if abs(actual - claimed) < 0.05:
+        return f"Season {season} {stat} is **{fmt(actual)}**. That claim matches."
+    return f"Season {season} {stat} is **{fmt(actual)}**, not {claimed:g}."
+
+
+def career_leaders(league: League, stat: str, n: int = 10) -> list[tuple[str, float]]:
+    totals: dict[str, float] = {}
+    for season in league.seasons():
+        for line in league.season(season).get("players", []):
+            if line.get(stat) is None or not line.get("gp"):
+                continue
+            totals[line["player"]] = totals.get(line["player"], 0) + line[stat] * line["gp"]
+    return sorted(totals.items(), key=lambda item: item[1], reverse=True)[:n]
+
+
+def award_race(league: League) -> str:
+    season = league.current
+    awards = league.season(season).get("awards") or []
+    if awards:
+        return "\n".join(f"**{a['award']}**: {a.get('team') or ', '.join(a.get('players') or [])}" for a in awards)
+    season = _season_for_stats(league)
+    need = league.qualify(season)
+    pool = [p for p in league.season(season).get("players", []) if p.get("gp", 0) >= need and p.get("gs") is not None]
+    leaders = sorted(pool, key=lambda p: p["gs"], reverse=True)[:5]
+    if not leaders:
+        return "No qualified players yet, and this season's awards are not posted."
+    lines = [f"Season {season} awards are not posted. Game Score leaders:"]
+    lines += [f"`{i}.` **{p['player']}** {fmt(p['gs'])} · {p['team']}" for i, p in enumerate(leaders, 1)]
+    return "\n".join(lines)
