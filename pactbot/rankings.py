@@ -241,9 +241,22 @@ def stock_board(league, season: str | None = None) -> dict:
         if abs(score_delta) > 1e-9 and abs(one) / abs(score_delta) >= 0.9 and abs(rank_delta) < TEAM_RANK_SPOTS:
             continue
         direction = "up" if rank_delta > 0 or (rank_delta == 0 and score_delta > 0) else "down"
-        item = f"{r['team']} {r['record']} · {prev['rank']}→{r['rank']}"
+        if direction == "up":
+            item = f"{r['team']} climbed from No. {prev['rank']} to No. {r['rank']} ({r['record']}), last 3 logged games {r['form_line']}. That's a run, not one box."
+        else:
+            item = f"{r['team']} slid from No. {prev['rank']} to No. {r['rank']} at {r['record']}. Last 3 logged games went {r['form_line']} — the market caught up."
         (up if direction == "up" else down).append(item)
     return {"season": s, "ready": True, "up": up[:6], "down": down[:6], "reason": "Last 3 logged games vs the 3 before that."}
+
+
+CHAMPION = {"1": "Team Tone", "2": "Team EJ", "3": "Team Algorithm"}
+# Posted eight-team bracket from the site season_meta. Used only when the export omitted seeds.
+POSTED_SEEDS = {
+    "3": [
+        "Team Algorithm", "Team Vee", "Team EJ", "Team Cut",
+        "Team Ahmad", "Team Tone", "Team Tre", "Team Mace",
+    ],
+}
 
 
 def _hash(s: str) -> int:
@@ -253,16 +266,20 @@ def _hash(s: str) -> int:
     return h
 
 
+def _imul(a: int, b: int) -> int:
+    return (a * b) & 0xFFFFFFFF
+
+
 def _rng(seed: int):
     a = seed & 0xFFFFFFFF
 
     def nxt():
         nonlocal a
         a = (a + 0x6D2B79F5) & 0xFFFFFFFF
-        t = ((a ^ (a >> 15)) * (1 | a)) & 0xFFFFFFFF
-        t = (t + ((t ^ (t >> 7)) * (61 | t))) & 0xFFFFFFFF
-        t ^= t >> 14
-        return (t & 0xFFFFFFFF) / 4294967296
+        t = _imul(a ^ (a >> 15), 1 | a)
+        t = (t + _imul(t ^ (t >> 7), 61 | t)) ^ t
+        t &= 0xFFFFFFFF
+        return ((t ^ (t >> 14)) & 0xFFFFFFFF) / 4294967296
 
     return nxt
 
@@ -281,39 +298,77 @@ def _sim_series(ra, rb, already_a, already_b, rng):
     return wa > wb
 
 
-def _remainder(weights: list[float]) -> list[float]:
-    total = sum(weights) or 1
-    tenths = [w / total * 1000 for w in weights]
-    floors = [math.floor(x + 1e-9) for x in tenths]
-    leftover = 1000 - sum(floors)
-    order = sorted(range(len(tenths)), key=lambda i: -(tenths[i] - floors[i]))
+def share_percents(weights: list[float]) -> list[float]:
+    n = len(weights)
+    if not n:
+        return []
+    total = sum(weights)
+    if not total:
+        return [0.0] * n
+    exact = [w / total * 1000 for w in weights]
+    tenths = [math.floor(x) for x in exact]
+    leftover = 1000 - sum(tenths)
+    order = sorted(range(n), key=lambda i: (-(exact[i] - tenths[i]), i))
     k = 0
-    while leftover > 0 and order:
-        floors[order[k]] += 1
+    while leftover > 0:
+        tenths[order[k % n]] += 1
         leftover -= 1
         k += 1
-    return [n / 10 for n in floors]
+    k = n - 1
+    while leftover < 0:
+        i = order[k % n]
+        if tenths[i] > 0:
+            tenths[i] -= 1
+            leftover += 1
+        k -= 1
+    return [t / 10 for t in tenths]
+
+
+def displayed_share_sum(pcts: list[float]) -> float:
+    return round(sum(float(f"{p:.1f}") for p in pcts), 1)
+
+
+def _seeds_of(data: dict, season: str) -> list[str]:
+    seeds = list(data.get("seeds") or [])
+    if len(seeds) == 8:
+        return seeds
+    posted = POSTED_SEEDS.get(str(season)) or []
+    return list(posted) if len(posted) == 8 else []
+
+
+def _champion_of(data: dict, season: str) -> str | None:
+    champ = data.get("champion") or CHAMPION.get(str(season))
+    if champ:
+        return champ
+    for row in data.get("series") or []:
+        if "final" in str(row.get("round") or "").lower():
+            if (row.get("wa") or 0) >= SERIES_WINS:
+                return row.get("a")
+            if (row.get("wb") or 0) >= SERIES_WINS:
+                return row.get("b")
+    return None
 
 
 def outlook(league, season: str | None = None) -> dict:
     s = str(season or league.current)
     data = league.season(s)
     games = _reg(data.get("games") or [])
-    seeds = data.get("seeds") or []
+    seeds = _seeds_of(data, s)
+    champ = _champion_of(data, s)
+    final = bool(data.get("final") or champ or any(g.get("playoff") for g in data.get("games") or []))
     if not games:
         return {"available": False, "season": s, "reason": f"Season {s} does not have enough logged games for a championship outlook."}
     if len(seeds) != 8:
         return {"available": False, "season": s, "reason": f"Season {s} has no posted eight-team playoff seeding. Projections are unavailable."}
-    if not data.get("final") and not any(g.get("playoff") for g in data.get("games") or []):
+    if not final:
         return {"available": False, "season": s, "reason": f"Season {s} regular season is not marked final. Outlook waits rather than invent remaining games."}
     prior = [g for g in tagged(league, s) if str(g.get("season")) != s]
     elo = compute_elo(prior + [{**g, "season": s} for g in games])
     rates = [elo.get(t, 1500.0) for t in seeds]
-    champ = data.get("champion")
     decided = bool(champ)
     live = any(g.get("playoff") for g in data.get("games") or []) and not decided
     counts = [0] * 8
-    rng = _rng(_hash(f"{s}|{len(games)}|{','.join(seeds)}|{'live' if live else 'pre'}"))
+    rng = _rng(_hash(f"s{s}|{len(games)}|{','.join(seeds)}|{'live' if live else 'pre'}"))
 
     def series_wins(a: str, b: str):
         for row in data.get("series") or []:
@@ -338,7 +393,7 @@ def outlook(league, season: str | None = None) -> dict:
         s1 = play(r1[0], r1[1])
         s2 = play(r1[2], r1[3])
         counts[play(s1, s2)] += 1
-    pcts = _remainder(counts)
+    pcts = share_percents(counts)
     rows = sorted(
         [{"team": seeds[i], "seed": i + 1, "pct": pcts[i]} for i in range(8)],
         key=lambda r: (-r["pct"], r["seed"]),
@@ -362,8 +417,10 @@ def fraud_items(league, season: str | None = None) -> dict:
     place = {t["team"]: i + 1 for i, t in enumerate(ordered)}
     for r in board["rows"]:
         p = place.get(r["team"], 99)
-        if r["rank"] + 2 <= p and r["gp"] >= 5:
-            items.append(f"{r['team']} is {r['record']} ({p} in the table) but {r['rank']} in reconstructed Power Rankings.")
+        if abs(r["rank"] - p) >= 2 and r["gp"] >= 5:
+            items.append(
+                f"{r['team']} is walking around at {r['record']} and {p} in the table, but only No. {r['rank']} in reconstructed Power Rankings. Record's doing heavy lifting. That's the bit, not a badge."
+            )
         if len(items) >= 6:
             break
     return {

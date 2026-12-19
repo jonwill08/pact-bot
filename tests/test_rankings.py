@@ -1,5 +1,5 @@
 from pactbot.data import League
-from pactbot.rankings import build_board, outlook, stock_board
+from pactbot.rankings import build_board, displayed_share_sum, outlook, share_percents, stock_board
 
 
 def test_season3_rankings_cover_eight_teams_and_differ_from_standings():
@@ -13,25 +13,31 @@ def test_season3_rankings_cover_eight_teams_and_differ_from_standings():
     assert ranks != table
 
 
-def test_stock_and_outlook_respect_sample_and_seeds():
+def test_stock_ready_and_season4_outlook_deferred():
     league = League()
     league.load()
     stock = stock_board(league, "3")
     assert stock["ready"] is True
-    miss = outlook(league, "3")
-    assert miss["available"] is False
-    assert "unavailable" in miss["reason"].lower() or "seeding" in miss["reason"].lower()
     empty = outlook(league, "4") if "4" in league.seasons() else outlook(league, "9")
     assert empty["available"] is False
 
 
-def test_outlook_sums_to_100_with_posted_seeds():
+def test_outlook_season3_matches_posted_bracket_and_sums_to_100():
     league = League()
     league.load()
-    league.raw.setdefault("seasons", {}).setdefault("3", {})
-    league.raw["seasons"]["3"]["seeds"] = [t["team"] for t in league.standings("3")]
-    league.raw["seasons"]["3"]["final"] = True
     board = outlook(league, "3")
     assert board["available"] is True
-    assert abs(sum(r["pct"] for r in board["rows"]) - 100) < 0.05
     assert len(board["rows"]) == 8
+    assert displayed_share_sum([r["pct"] for r in board["rows"]]) == 100.0
+    by_team = {r["team"]: r["pct"] for r in board["rows"]}
+    assert by_team["Team EJ"] == 51.2
+    assert by_team["Team Algorithm"] == 24.8
+    assert {r["team"] for r in board["rows"]} == {
+        "Team Algorithm", "Team Vee", "Team EJ", "Team Cut",
+        "Team Ahmad", "Team Tone", "Team Tre", "Team Mace",
+    }
+
+
+def test_share_percents_displayed_sum():
+    assert displayed_share_sum(share_percents([1, 1, 1, 1, 1, 1, 1, 1])) == 100.0
+    assert displayed_share_sum(share_percents([20000, 1, 1, 1, 1, 1, 1, 1])) == 100.0
