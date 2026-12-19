@@ -19,7 +19,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from . import moves as M
-from .league_import import LOCAL_HOSTS, player_key, team_id_for
+from .league_import import LOCAL_HOSTS, PRODUCTION_IMPORT_HOSTS, player_key, team_id_for
 
 log = logging.getLogger("pactbot.league_moves_db")
 
@@ -54,12 +54,21 @@ def league_season(env: dict | None = None) -> str:
     return season or SEASON_DEFAULT
 
 
+def production_league_writes_opened(env: dict | None = None) -> bool:
+    source = os.environ if env is None else env
+    return (source.get("PACT_ALLOW_PRODUCTION_LEAGUE_WRITES") or "").strip() == "1"
+
+
 def require_local_league_database(url: str) -> None:
     if not url:
         raise LeagueMoveError("league database URL is required")
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    if host not in LOCAL_HOSTS:
+    if host in LOCAL_HOSTS:
+        return
+    # Accidental production writes stay refused until the owner opens this path.
+    # PACT_DATABASE_MOVES alone is not enough.
+    if not production_league_writes_opened() or host not in PRODUCTION_IMPORT_HOSTS:
         raise LeagueMoveError("refusing a non-local league database")
 
 

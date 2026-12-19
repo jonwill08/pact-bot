@@ -368,8 +368,10 @@ Do not apply this import to production until the owner opens the reviewed produc
 ## Database-backed moves (disabled switch)
 
 Approved league moves still write `league_moves.json` on GitHub. `PACT_DATABASE_MOVES`
-defaults to `0`. Leave it off in production. This change does not switch live writers
-and does not apply league migrations to hosted Supabase.
+defaults to `0`. Leave it off in production until the owner opens the writer switch.
+The database move path still refuses every non-local host by default. A production
+league write can run only when `PACT_ALLOW_PRODUCTION_LEAGUE_WRITES=1` and the host is
+the allowlisted `pact-elite` database. That flag does not turn the writer on by itself.
 
 When the switch is on against a disposable local database, an approval:
 

@@ -156,6 +156,18 @@ def test_refuses_non_local_league_database():
         require_local_database("postgresql://example.supabase.co/postgres")
 
 
+def test_production_league_writes_stay_closed_without_owner_open(monkeypatch):
+    prod = "postgresql://owner@db.feysahzjwqfyeaqbvojo.supabase.co:5432/postgres"
+    monkeypatch.delenv("PACT_ALLOW_PRODUCTION_LEAGUE_WRITES", raising=False)
+    with pytest.raises(Exception, match="non-local"):
+        require_local_league_database(prod)
+    monkeypatch.setenv("PACT_ALLOW_PRODUCTION_LEAGUE_WRITES", "1")
+    with pytest.raises(Exception, match="non-local"):
+        require_local_league_database("postgresql://owner@db.example.supabase.co:5432/postgres")
+    require_local_league_database(prod)
+    require_local_league_database("postgresql://pact@127.0.0.1:5432/pact")
+
+
 def test_database_signing_updates_roster_budget_snapshot_and_outbox(monkeypatch):
     with LocalPostgres() as pg:
         apply_schema(pg.uri)
