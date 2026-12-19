@@ -1376,7 +1376,7 @@ class Agent:
                             elif not admin and target is None:
                                 out = "Couldn't find that person here."
                             elif u["name"] == "link_gamertag":
-                                out = await self.ids.link(target, str(inp.get("discord", "")), str(inp.get("gamertag", "")))
+                                out = await self.ids.link(target, str(inp.get("discord", "")), str(inp.get("gamertag", "")), verified=admin)
                             else:
                                 out = await self.ids.unlink(target, str(inp.get("discord", "")))
                         elif u["name"] == "remember":
@@ -1411,3 +1411,4 @@ class Agent:
         if batch_reply:
             return batch_reply
         return final or "Done."
+

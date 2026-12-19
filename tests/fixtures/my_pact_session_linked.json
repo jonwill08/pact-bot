@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "signed_in": true,
+  "linked": true,
+  "link_status": "linked",
+  "player_id": "p1",
+  "gamertag": "DemoGuard",
+  "display_name": "Demo Guard",
+  "season": "s4",
+  "team_id": "t1",
+  "roster_status": "roster",
+  "is_captain": true,
+  "captain_team_id": "t1",
+  "captain_team_name": "Demo",
+  "preferences": {
+    "favorite_player_id": "p1",
+    "favorite_team_id": "t1",
+    "default_season": "s4",
+    "sections": {
+      "logs": true,
+      "ranks": false,
+      "contracts": true
+    }
+  }
+}
