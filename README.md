@@ -362,6 +362,36 @@ python3 -m pactbot.league_import \
 Rollback is to drop the local database, or run `migrations/002_league_schema_rollback.sql`.
 Do not apply this import to production.
 
+## Database-backed moves (disabled switch)
+
+Approved league moves still write `league_moves.json` on GitHub. `PACT_DATABASE_MOVES`
+defaults to `0`. Leave it off in production. This change does not switch live writers
+and does not apply league migrations to hosted Supabase.
+
+When the switch is on against a disposable local database, an approval:
+
+1. Keeps the current Discord proposal flow. A correction or a facts change posts a new
+   message. Only that fresh message ID can approve the revised terms.
+2. Checks the approver and the exact bound terms.
+3. Locks the involved season, player, team, contract and availability rows in stable
+   ID order, then reloads and revalidates inside one transaction.
+4. Writes the roster, contract, availability, budget, audit rows, published snapshot
+   and outbox together. A failure rolls the whole commit back.
+5. Retries outbox notifications separately. A delayed notice never reapplies the move.
+
+Warnings stay advisory. A commissioner ✅ can still save a warned move.
+
+Local checks:
+
+```bash
+python3 -m pytest -q tests/test_league_moves.py
+python3 -m pytest -q tests
+```
+
+Rollback: leave `PACT_DATABASE_MOVES` unset or `0`, revert the B3 PR, and if a local
+database applied `003_database_moves.sql`, run `migrations/003_database_moves_rollback.sql`.
+GitHub remains the live writer.
+
 ## Recaps and the weekly digest
 
 - When a game is approved, the bot's "Published" message includes a one-line recap

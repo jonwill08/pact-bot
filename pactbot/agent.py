@@ -1082,6 +1082,8 @@ class Agent:
             return
         try:
             candidate = copy.deepcopy(change) if change.get("kind") == "moves" else change
+            if change.get("kind") == "moves":
+                candidate["message_id"] = mid
             done = await self.apply(candidate, user.name)  # the approval stays pending until this succeeds
         except ApplyBlocked as e:
             log.warning("publish blocked: %s", e)
