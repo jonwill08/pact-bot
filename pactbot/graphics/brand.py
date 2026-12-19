@@ -8,15 +8,19 @@ ASSETS = Path(__file__).resolve().parent / "assets"
 FONTS = ASSETS / "fonts"
 LOGOS = ASSETS / "logos"
 
-NAVY = (10, 8, 18)
-NAVY_2 = (22, 14, 32)
-INK = (255, 255, 255)
-MUTED = (220, 196, 214)
-PINK = (255, 77, 184)
-PINK_2 = (166, 27, 105)
+NAVY = (0, 32, 72)
+NAVY_2 = (15, 51, 92)
+INK = NAVY
+MUTED = (68, 94, 122)
+BLUE = (112, 176, 224)
 GOLD = (224, 176, 96)
 WHITE = (255, 255, 255)
-LINE = (80, 40, 64)
+ICE = (238, 245, 251)
+LINE = (207, 222, 237)
+GREEN = (21, 112, 76)
+RED = (167, 49, 63)
+GREEN_BG = (230, 245, 237)
+RED_BG = (253, 237, 239)
 
 # Broadcast sizes. Poster is Discord; preview is website / Open Graph.
 SIZES = {
@@ -55,12 +59,13 @@ def team_key(name: str) -> str:
 
 
 def team_palette(name: str) -> dict[str, tuple[int, int, int]]:
-    return TEAM_COLORS.get(team_key(name), {"primary": NAVY_2, "accent": PINK, "ink": WHITE})
+    return TEAM_COLORS.get(team_key(name), {"primary": NAVY_2, "accent": BLUE, "ink": WHITE})
 
 
 def logo_path(name: str | None) -> Path | None:
     if not name:
-        return wolf_path()
+        path = LOGOS / LEAGUE_MARK
+        return path if path.is_file() else None
     file = TEAM_LOGOS.get(team_key(name))
     if file:
         path = LOGOS / file
