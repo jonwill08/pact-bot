@@ -8,6 +8,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pactbot.agent import Agent, ApplyResult, Turn  # noqa: E402
+from state_fakes import MemoryState  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 9, 20, 0, tzinfo=dt.timezone.utc)
 
@@ -64,7 +65,12 @@ def make_agent():
     ag.memory.load = noop
     ag.ids.load = noop
     ag.ids.label = lambda u: u.name
-    ag.save_pending = noop
+    ag.state = MemoryState()
+
+    async def ok(*a, **k):
+        return True
+    ag.save_pending = ok
+    ag.load_pending = ok
     ag.system = lambda: "sys"
     return ag
 

@@ -1,7 +1,7 @@
 """The bot's long-term memory: short notes it saves from conversations and reads before every reply.
 
-Stored as memory.json on the bot-state branch of the site repo (same place as pending approvals), so a
-redeploy keeps it. The pure functions (add_note, forget_note, render) are what the tests cover; Memory
+Stored as memory.json in the private state repo (same place as pending approvals, see state.py), so a
+redeploy keeps it. If storage can't be read, the notes already loaded stay and remember/forget are refused. The pure functions (add_note, forget_note, render) are what the tests cover; Memory
 wraps them with load/save.
 """
 from __future__ import annotations
@@ -11,7 +11,11 @@ import logging
 import re
 import time
 
+from .state import StateError
+
 log = logging.getLogger("pactbot.memory")
+
+UNAVAILABLE = "Memory storage is unavailable right now, so nothing was saved or forgotten. Tell them to try again later."
 
 PATH = "memory.json"
 MAX_NOTES = 80          # oldest notes fall off past this
@@ -72,29 +76,34 @@ def render(notes: list[dict]) -> str:
 
 class Memory:
     def __init__(self, agent):
-        self.agent = agent          # uses agent.get_state / agent.put_state (bot-state branch)
+        self.agent = agent          # uses agent.get_state / agent.put_state (private state repo)
         self.notes: list[dict] = []
         self.loaded_at = 0.0
 
-    async def load(self, force: bool = False) -> None:
+    async def load(self, force: bool = False) -> bool:
+        """False when storage couldn't be read: the notes already loaded stay as they are (never emptied)."""
         if not force and time.time() - self.loaded_at < RELOAD_SECONDS:
-            return
-        data = await self.agent.get_state(PATH)
+            return True
+        try:
+            data = await self.agent.get_state(PATH)
+        except StateError:
+            return False
         if isinstance(data, dict) and isinstance(data.get("notes"), list):
             self.notes = data["notes"]
         self.loaded_at = time.time()
+        return True
 
     async def _mutate(self, fn) -> str:
-        await self.load(force=True)
-        self.notes, msg = fn(self.notes)
-        if await self.agent.put_state(PATH, {"notes": self.notes}, "PactBot memory"):
-            return msg
-        # someone else wrote in between: reload and apply once more
-        await self.load(force=True)
-        self.notes, msg = fn(self.notes)
-        if not await self.agent.put_state(PATH, {"notes": self.notes}, "PactBot memory"):
-            log.warning("memory save failed; kept in memory until the next restart")
-        return msg
+        # Apply to a fresh read and keep the result only once it's saved; a conflicting save re-reads once.
+        for _ in range(2):
+            if not await self.load(force=True):
+                return UNAVAILABLE
+            new, msg = fn(list(self.notes))
+            if await self.agent.put_state(PATH, {"notes": new}, "PactBot memory"):
+                self.notes = new
+                return msg
+        log.warning("memory save failed twice; nothing changed")
+        return "Couldn't save that right now (storage busy or down). Nothing changed. Tell them to try again."
 
     async def remember(self, text: str, by: str, today: dt.date, replaces: int | None = None) -> str:
         return await self._mutate(lambda ns: add_note(ns, text, by, today, replaces))

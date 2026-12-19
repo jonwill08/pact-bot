@@ -11,6 +11,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from pactbot.agent import Agent  # noqa: E402
+from state_fakes import MemoryState  # noqa: E402
 
 MID = 777
 
@@ -61,6 +62,7 @@ def make(existing=None, put_error=None):
     chan = Chan()
     ag = Agent(Client(chan), SimpleNamespace(raw={}, current="3", games=lambda *a: [], standings=lambda *a: [], all_players=lambda: []))
     ag.gh_token = "x"
+    ag.state = MemoryState()
     files = {"games": existing if existing is not None else []}
     ag.puts, ag.saves, ag.fail = [], [0], ([put_error] if put_error else [])
 
@@ -76,9 +78,10 @@ def make(existing=None, put_error=None):
 
     async def save():
         ag.saves[0] += 1
+        return True
 
     async def load():
-        pass
+        return True
     ag._gh, ag.save_pending, ag.load_pending = _gh, save, load
     ag.files = files
     return ag, chan

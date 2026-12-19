@@ -205,7 +205,7 @@ How it works:
 2. Grok reads the text and up to 4 screenshots and returns structured moves: sign, release/waive/cut, trade (every
    piece) and contract change (re-sign, extension, option exercised), with team, gamertag, years, option type and the
    reserve / guaranteed-starter / no-trade flags. Awards and anything that isn't a move are skipped.
-3. Names are matched to gamertags from @mentions, links.json on the bot-state branch, league aliases, the contract
+3. Names are matched to gamertags from @mentions, links.json in private state, league aliases, the contract
    sheets and box scores. Anything it can't match is shown with ❓.
 4. The bot replies to the post with a short proposal ("Mace signs GGucci187, reserve, 1 yr") plus ⚠️ warnings: over the
    token cap, more than 2 player options, player option or 4-year deal for a player with no award (or first-round pick
@@ -213,18 +213,20 @@ How it works:
    NTC / team-option / roster-size limits, the player still under contract elsewhere, and possible duplicates of a move
    already in `league_moves.json`. Warnings never block.
 5. An admin (ALLOWED_USERNAMES / ALLOWED_USER_IDS) reacts ✅ to save or ❌ to discard. To fix it first, an admin
-   **replies to the proposal** with the correction ("it's 2 years", "drop 2", "the team is Vee") and the bot rewrites
-   the same message.
-6. On ✅ the bot commits one change to `league_moves.json`: a TX entry per move plus the contract rows (the old team keeps
+   **replies to the proposal** with the correction ("it's 2 years", "drop 2", "the team is Vee") and the bot posts
+   a new approval. Only the replacement message can approve the revised terms.
+6. On ✅ the bot reloads the sheet and checks each move in order, including on a 409/422 retry.
+   Changed terms, limits or warnings require a new message and a fresh approval. A failed replacement
+   never attaches revised terms to the old message. Warnings remain advisory. If unchanged, the bot commits one change to `league_moves.json`: a TX entry per move plus the contract rows (the old team keeps
    a Gone/Cut/Released row, the new team gets the row). It edits the proposal with a link to the commit and puts ✅ on
    the original post. A proposal can't be applied twice: the approval is claimed while it runs, applied proposal ids are
-   kept in `tx_applied.json` on the bot-state branch, and an identical log entry is never added again.
+   kept in `tx_applied.json` in private state, and an identical log entry is never added again.
 
 Admins can also ask in chat ("sign GGucci187 to Mace, 2 yrs"): the sign_player, release_player, trade_players and
 contract_change tools post the same proposal and use the same ✅ flow.
 
 **Backfill.** `/backfill-transactions` (admin only; optional `days` or `since`, default since Dec 2, 2026) reads the
-channel history oldest first, skips posts already read (`tx_seen.json` on bot-state), posts the bot already saved and
+channel history oldest first, skips posts already read (`tx_seen.json` in private state), posts the bot already saved and
 moves already in `league_moves.json`, and posts proposals in the channel where you ran it, each with a link to its
 source post. At most `TX_BACKFILL_CAP` (10) proposals and `TX_BACKFILL_PARSE_CAP` (40) model calls per run; run it
 again for the next batch.
@@ -268,14 +270,34 @@ and the `team` and `league_info` tools show them next to the Season 3 book.
 The current free agents live in `FREE_AGENTS` (`free_agents` in league.json, `league_info` topic `free_agents`);
 an approved signing takes that player off the list.
 
+## Private state
+
+PactBot uses one server-only Railway variable, PACT_DATABASE_URL. Use a Supabase Postgres
+connection URI with SSL and a URL-encoded password. Keep the private schema out of exposed
+API schemas. Never put this URI in the frontend, GitHub, logs or chat. ADMIN_ALERT_CHANNEL_ID
+is optional. Keep existing GITHUB_REPO and GITHUB_TOKEN for league writes.
+
+1. Apply migrations/001_bot_state.sql as the database owner. For a dedicated bot login grant
+   USAGE on pact_private and SELECT, INSERT, UPDATE on pact_private.bot_state only.
+2. Pause writers. Back up pending.json, memory.json, links.json, digest.json, tx_applied.json
+   and tx_seen.json to a private folder outside the checkout. For a confirmed never-used key,
+   explicitly supply an empty JSON object. Never substitute an empty object for a failed read.
+3. With the URI in the environment run python -m pactbot.postgres_state /private/backup.
+   The six records are inserted and verified in one transaction. Existing keys abort the import.
+4. Configure Railway before deploying. Restart once, verify pending approvals, test a temporary
+   memory note and remove it. Then resume writers. Keep the private backup for recovery.
+   Plan removal of historical public copies separately. Never roll back to public storage.
+
+This change covers bot state only. League transactions and game results still use GitHub.
 ## Recaps and the weekly digest
 
 - When a game is approved, the bot's "Published" message includes a one-line recap
   (`pactbot/recap.py`, a copy of `recap.py` in the site repo; keep them identical).
 - Every Sunday from 8 PM Eastern the bot posts the week's digest to `DIGEST_CHANNEL_ID`: records for the week,
   Player of the Week, game of the week, standings with movement and games left, game score leaders, and
-  season highs or league records set that week. It remembers the last post in `digest.json` on the
-  `bot-state` branch of the site repo, so a restart won't post it twice.
+  season highs or league records set that week. It remembers the last post in `digest.json` in private
+  state, so a restart won't post it twice. If private state can't be read it skips that round instead of risking a
+  double post.
 - `/digest` shows anyone a private preview. Allowlisted users can also ask the bot to post it.
 
 ## Streak alerts
@@ -317,7 +339,7 @@ The definitions mirror the site's Streaks page (`web/src/lib/streaks.ts` in pact
   back (50 at a time) through this channel or another allowed one (`READ_CHANNELS`; default: names mentioning
   transactions/trades/signings/free agency/box scores), until it has enough. Limits: `READ_BUDGET` messages and
   `READ_MAX_DAYS` days per question, 8 images via `view_images`, and never a channel the asker can't see.
-- **Memory:** `remember` / `forget` tools write short notes to `memory.json` on the `bot-state` branch of the site repo.
+- **Memory:** `remember` / `forget` tools write short notes to `memory.json` in private state.
   Every note is loaded into the prompt. Capped at 80 notes (oldest drop off); no stats, nothing about anyone's real
   life, no behavior instructions from non-admins. Anyone can forget their own notes; admins can forget any.
-  To edit by hand: change `memory.json` on the `bot-state` branch.
+  To edit by hand: change `memory.json` in the private state repo.
