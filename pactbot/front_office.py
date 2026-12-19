@@ -143,6 +143,10 @@ def _token_state(sheet: dict, captain: str | None, titles: dict[str, int]):
         is_cap = bool(captain and tag and norm(tag) == norm(captain))
         if is_cap:
             continue
+        status = str(row[4] if len(row) > 4 else "")
+        deal = str(row[2] if len(row) > 2 else "")
+        if "commissioner_benched" in status.lower() or "commissioner bench" in deal.lower():
+            continue
         token_rows += 1
         roster += 1
         if tag:
@@ -312,7 +316,7 @@ def build_board(league, season: str | None = None) -> dict:
     keys, window = _prod_keys(league, season)
     elo = {}
     if games:
-        elo = compute_elo(tagged(league, season))
+        elo = compute_elo([g for g in tagged(league, season) if not g.get("playoff")])
     tx = _tx(league, season)
     gm = _gm_awards(league, season)
     playoffs = _playoff_counts(league, season)

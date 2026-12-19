@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from pactbot.data import League
 from pactbot.front_office import (
     MIN_CATEGORIES_FOR_RANK,
@@ -124,6 +126,56 @@ def test_value_command_uses_same_board():
         assert f"{hit['perYear']:.2f}" in text
     else:
         assert "not graded" in text.lower() or "No qualified" in text
+
+
+def test_s3_performance_ignores_playoff_games():
+    league = League()
+    league.load()
+    before = build_board(league, "3")
+    seasons = dict(league.raw["seasons"])
+    s3 = dict(seasons.get("3") or {})
+    games = list(s3.get("games") or [])
+    games.append({
+        "id": 9999,
+        "playoff": True,
+        "sides": [
+            {"team": "Team Mace", "pts": 99, "players": []},
+            {"team": "Team Vee", "pts": 1, "players": []},
+        ],
+    })
+    s3["games"] = games
+    seasons["3"] = s3
+    league.raw["seasons"] = seasons
+    after = build_board(league, "3")
+    assert [c["team"] for c in before["ranked"]] == [c["team"] for c in after["ranked"]]
+    for team in ("Team Mace", "Team Vee"):
+        a = card_for_team(before, team)
+        b = card_for_team(after, team)
+        if a and b:
+            assert a["performance"] == b["performance"]
+
+
+def test_yvng_co1725_is_posted_ahmad_gamertag():
+    if not MOVES.is_file():
+        pytest.skip("pact-stats league_moves.json is not mounted")
+    moves = json.loads(MOVES.read_text())
+    ahmad = next(t for t in moves["CONTRACTS4"] if t["team"] == "Team Ahmad")
+    row = next(r for r in ahmad["rows"] if r[1] == "Yvng_co1725")
+    assert row[4] == "ok"
+    assert row[0] == "Pacers"
+    league = _league_with_s4(players=[
+        {"player": "Yvng_co1725", "gs": 6.1, "gp": 14, "team": "Team Ahmad"},
+        {"player": "shuHEEM", "gs": 10, "gp": 14, "team": "Team Ahmad"},
+        {"player": "ZiggyAlk", "gs": 6.8, "gp": 14, "team": "Team Ahmad"},
+        {"player": "Symmph", "gs": 13.2, "gp": 14, "team": "Team Ahmad"},
+    ])
+    board = build_board(league, "4")
+    card = card_for_team(board, "Team Ahmad")
+    names = {v["player"] for v in card["values"]}
+    assert "Yvng_co1725" in names
+    assert None not in names
+    assert "san1052" not in names
+    assert card["lowest"]["player"] == "Yvng_co1725"
 
 
 def test_editorial_auto_flags_stay_off():
