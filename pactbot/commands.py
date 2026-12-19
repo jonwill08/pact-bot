@@ -272,6 +272,63 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
         league.maybe_refresh()
         await inter.response.send_message(embed=discord.Embed(title="Award race", description=award_race(league), color=ORANGE, url=site or None))
 
+    from . import rankings as R
+
+    def news_link(season: str, section: str) -> str | None:
+        if not site:
+            return None
+        return f"{site.rstrip('/')}/#s{season}-league-news/{section}"
+
+    @tree.command(name="powerrankings", description="Pact Network reconstructed power rankings", guild=guild)
+    @app_commands.autocomplete(season=season_autocomplete)
+    async def powerrankings(inter: discord.Interaction, season: str | None = None):
+        league.maybe_refresh()
+        board = R.build_board(league, season)
+        url = news_link(board["season"], "rankings")
+        if not board["started"]:
+            await inter.response.send_message(embed=discord.Embed(title="Power Rankings", description=board["reason"], color=ORANGE, url=url))
+            return
+        lines = []
+        for row in board["rows"]:
+            arrow = "–" if not row["move"] else ("▲" + str(row["move"]) if row["move"] > 0 else "▼" + str(-row["move"]))
+            lines.append(f"`{row['rank']}.` **{row['team']}** {row['record']} · {row['rating']} Elo · {arrow}")
+        e = discord.Embed(title=f"Season {board['season']} Power Rankings", description="\n".join(lines), color=ORANGE, url=url)
+        e.set_footer(text=board["reason"] + " Unofficial. Not standings, awards, or Legacy.")
+        await inter.response.send_message(embed=e)
+
+    @tree.command(name="stock", description="Stock Up / Stock Down with sample rules", guild=guild)
+    @app_commands.autocomplete(season=season_autocomplete)
+    async def stock_cmd(inter: discord.Interaction, season: str | None = None):
+        league.maybe_refresh()
+        board = R.stock_board(league, season)
+        url = news_link(board["season"], "analysis")
+        if not board["ready"]:
+            await inter.response.send_message(embed=discord.Embed(title="Stock Up / Stock Down", description=board["reason"], color=ORANGE, url=url))
+            return
+        bits = []
+        if board["up"]:
+            bits.append("**Stock Up**\n" + "\n".join(f"• {x}" for x in board["up"]))
+        if board["down"]:
+            bits.append("**Stock Down**\n" + "\n".join(f"• {x}" for x in board["down"]))
+        desc = "\n\n".join(bits) or "No trends under the 3-vs-prior-3 sample rule."
+        e = discord.Embed(title=f"Season {board['season']} Stock", description=desc, color=ORANGE, url=url)
+        e.set_footer(text=board["reason"] + " A one-game change is not a trend.")
+        await inter.response.send_message(embed=e)
+
+    @tree.command(name="outlook", description="Championship outlook from posted seeds and Elo", guild=guild)
+    @app_commands.autocomplete(season=season_autocomplete)
+    async def outlook_cmd(inter: discord.Interaction, season: str | None = None):
+        league.maybe_refresh()
+        board = R.outlook(league, season)
+        url = news_link(board["season"], "analysis")
+        if not board["available"]:
+            await inter.response.send_message(embed=discord.Embed(title="Championship outlook", description=board["reason"], color=ORANGE, url=url))
+            return
+        lines = [f"`#{r['seed']}` **{r['team']}** {r['pct']:.1f}%" for r in board["rows"]]
+        e = discord.Embed(title=f"Season {board['season']} championship outlook", description="\n".join(lines), color=ORANGE, url=url)
+        e.set_footer(text=board["reason"])
+        await inter.response.send_message(embed=e)
+
 
 def _season_for_stats(league: League) -> str:
     season = league.current
