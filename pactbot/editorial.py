@@ -95,7 +95,7 @@ async def facts_for_angle(angle: str) -> dict:
             "disclaimer": col["reason"],
             "items": col["items"],
             "related_players": [],
-            "related_teams": [],
+            "related_teams": col.get("related_teams", []),
             "event_ids": [f"fraud-watch:s{col['season']}"],
             "unknown": ["Fraud Watch is opinion from logged stats. It is not an official rating or badge."],
         }

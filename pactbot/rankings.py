@@ -5,6 +5,7 @@ Mirrors the site formula. Never writes league records, awards, contracts, or Leg
 from __future__ import annotations
 
 import math
+import re
 WEIGHTS = {
     "elo": 0.30,
     "net": 0.16,
@@ -153,7 +154,7 @@ def rank_prefix(league, season: str, prefix: list[dict]) -> list[dict]:
         form = None
         if len(form_slice) >= FORM_MIN:
             form = (sum(1 for x in form_slice if x["w"]) / len(form_slice)) * 10 + _mean([x["margin"] for x in form_slice]) / 4
-        net = (100 * st["pts"] / st["poss"] - 100 * st["opp"] / st["poss"]) if st["poss"] else 0.0
+        net = (100 * st["pts"] / st["poss"] - 100 * st["opp"] / st["poss"]) if st["poss"] else 100 * (st["pts"] - st["opp"])
         margin = (st["pts"] - st["opp"]) / gp if gp else 0.0
         qw = sum(1 for x in res if x["w"] and x["oppElo"] >= league_elo)
         bl = sum(1 for x in res if not x["w"] and x["oppElo"] < league_elo)
@@ -178,7 +179,8 @@ def rank_prefix(league, season: str, prefix: list[dict]) -> list[dict]:
         })
     zcols = {}
     for k in WEIGHTS:
-        filled = [r["comps"][k] if r["present"][k] else 0.0 for r in raw]
+        average = _mean([r["comps"][k] for r in raw if r["present"][k]])
+        filled = [r["comps"][k] if r["present"][k] else average for r in raw]
         zz = _z(filled)
         zcols[k] = [zz[i] if raw[i]["present"][k] else 0.0 for i in range(len(raw))]
     scored = []
@@ -216,51 +218,57 @@ def build_board(league, season: str | None = None) -> dict:
     return {"season": s, "started": True, "rows": rows, "games": len(games), "reason": "Reconstructed after each logged game. Not standings."}
 
 
+def _game_score(p):
+    def shot(key):
+        bits = str(p.get(key) or "0/0").split("/")
+        made = int(bits[0] or 0)
+        attempt = int(bits[1]) if len(bits) > 1 and bits[1] != "?" else None
+        return made, attempt
+    fm, fa = shot("fg")
+    ftm, fta = shot("ft")
+    return (p.get("pts", 0) + .4 * fm - .7 * (fa or 0)
+            - .4 * ((fta if fta is not None else ftm) - ftm)
+            + .5 * p.get("reb", 0) + p.get("stl", 0) + .7 * p.get("ast", 0)
+            + .7 * p.get("blk", 0) - p.get("to", 0))
+
+
 def stock_board(league, season: str | None = None) -> dict:
     s = str(season or league.current)
     games = _reg(league.games(s))
+    rules = "Compare each subject's last 3 games with its previous 3; at least two recent games must move in the same direction."
     if len(games) < STOCK_MIN:
-        return {"season": s, "ready": False, "up": [], "down": [], "reason": f"Need {STOCK_MIN}+ logged regular-season games. A one-game change is not a trend."}
-    now = rank_prefix(league, s, games)
-    before = rank_prefix(league, s, games[:-STOCK_WINDOW])
-    mid = rank_prefix(league, s, games[:-1])
-    before_at = {r["team"]: r for r in before}
-    mid_at = {r["team"]: r for r in mid}
-    up, down = [], []
-    for r in now:
-        if r["gp"] < STOCK_MIN:
+        return {"season": s, "ready": False, "up": [], "down": [], "reason": f"Need {STOCK_MIN}+ logged regular-season games. {rules}"}
+    teams, players = {}, {}
+    for g in games:
+        sides = g.get("sides") or []
+        if len(sides) != 2:
             continue
-        prev = before_at.get(r["team"])
-        if not prev:
-            continue
-        rank_delta = prev["rank"] - r["rank"]
-        score_delta = r["score"] - prev["score"]
-        if abs(rank_delta) < TEAM_RANK_SPOTS and abs(score_delta) < TEAM_SCORE_DELTA:
-            continue
-        one = r["score"] - mid_at.get(r["team"], r)["score"]
-        if abs(score_delta) > 1e-9 and abs(one) / abs(score_delta) >= 0.9 and abs(rank_delta) < TEAM_RANK_SPOTS:
-            continue
-        direction = "up" if rank_delta > 0 or (rank_delta == 0 and score_delta > 0) else "down"
-        if abs(rank_delta) >= TEAM_RANK_SPOTS:
-            moved = f"reconstructed rank moved {prev['rank']} → {r['rank']}"
-        else:
-            moved = f"ranking score moved {prev['score']:.2f} → {r['score']:.2f}"
-        verb = "jumped" if direction == "up" else "slipped"
-        item = f"{r['team']} {verb} because {moved} ({r['record']}, last 3 {r['form_line']})."
-        (up if direction == "up" else down).append(item)
-    return {"season": s, "ready": True, "up": up[:6], "down": down[:6], "reason": "Last 3 logged games vs the 3 before that."}
+        for i, side in enumerate(sides):
+            teams.setdefault(side["team"], []).append(side["pts"] - sides[1-i]["pts"])
+            if g.get("full"):
+                for p in side.get("players") or []:
+                    if p.get("note") != "Graded out":
+                        players.setdefault(p["p"], []).append(_game_score(p))
+    def entries(logs, kind, threshold, metric):
+        out = []
+        for name, log in logs.items():
+            if len(log) < 6:
+                continue
+            recent, prior = log[-3:], log[-6:-3]
+            a, b = _mean(prior), _mean(recent)
+            delta = b-a
+            if abs(delta) < threshold or sum((x-a)*delta > 0 for x in recent) < 2:
+                continue
+            subject = name.removeprefix("Team ") if kind == "team" else name
+            out.append((name, delta, f"{subject}: {metric} {a:.1f} → {b:.1f} (last 3 vs prior 3; {len(log)} GP)."))
+        return out
+    groups = [entries(teams, "team", 5, "point differential per game"), entries(players, "player", 3.5, "Game Score")]
+    def pick(direction):
+        return [r[2] for group in groups for r in sorted((x for x in group if x[1]*direction > 0), key=lambda x:(-abs(x[1]), x[0]))[:3]]
+    return {"season": s, "ready": True, "up": pick(1), "down": pick(-1), "reason": rules}
 
 
 CHAMPION = {"1": "Team Tone", "2": "Team EJ", "3": "Team Algorithm"}
-# Posted eight-team bracket from the site season_meta. Used only when the export omitted seeds.
-POSTED_SEEDS = {
-    "3": [
-        "Team Algorithm", "Team Vee", "Team EJ", "Team Cut",
-        "Team Ahmad", "Team Tone", "Team Tre", "Team Mace",
-    ],
-}
-
-
 def _hash(s: str) -> int:
     h = 2166136261
     for ch in s:
@@ -332,10 +340,9 @@ def displayed_share_sum(pcts: list[float]) -> float:
 
 def _seeds_of(data: dict, season: str) -> list[str]:
     seeds = list(data.get("seeds") or [])
-    if len(seeds) == 8:
+    if len(seeds) == 8 and len(set(seeds)) == 8:
         return seeds
-    posted = POSTED_SEEDS.get(str(season)) or []
-    return list(posted) if len(posted) == 8 else []
+    return []
 
 
 def _champion_of(data: dict, season: str) -> str | None:
@@ -343,7 +350,7 @@ def _champion_of(data: dict, season: str) -> str | None:
     if champ:
         return champ
     for row in data.get("series") or []:
-        if "final" in str(row.get("round") or "").lower():
+        if re.match(r"^final\b", str(row.get("round") or ""), re.I):
             if (row.get("wa") or 0) >= SERIES_WINS:
                 return row.get("a")
             if (row.get("wb") or 0) >= SERIES_WINS:
@@ -362,8 +369,14 @@ def outlook(league, season: str | None = None) -> dict:
         return {"available": False, "season": s, "reason": f"Season {s} does not have enough logged games for a championship outlook."}
     if len(seeds) != 8:
         return {"available": False, "season": s, "reason": f"Season {s} has no posted eight-team playoff seeding. Projections are unavailable."}
+    if any(len(_results(t, games, {})) < 5 for t in seeds):
+        return {"available": False, "season": s, "reason": "Outlook requires at least five logged regular-season games for every seeded team."}
     if not final:
         return {"available": False, "season": s, "reason": f"Season {s} regular season is not marked final. Outlook waits rather than invent remaining games."}
+    if s == "4":
+        pairs = [{row.get("a"), row.get("b")} for row in data.get("series") or [] if re.match(r"^round 1\b", str(row.get("round") or ""), re.I)]
+        if len(pairs) != 4 or any({seeds[a], seeds[b]} not in pairs for a,b in ROUND1):
+            return {"available": False, "season": s, "reason": "Outlook requires a confirmed eight-team bracket with the supported seed pairings."}
     prior = [g for g in tagged(league, s) if str(g.get("season")) != s]
     elo = compute_elo(prior + [{**g, "season": s} for g in games])
     rates = [elo.get(t, 1500.0) for t in seeds]
@@ -378,7 +391,15 @@ def outlook(league, season: str | None = None) -> dict:
                 if row.get("a") == a:
                     return row.get("wa") or 0, row.get("wb") or 0
                 return row.get("wb") or 0, row.get("wa") or 0
-        return 0, 0
+        aa = bb = 0
+        for g in data.get("games") or []:
+            sides = g.get("sides") or []
+            if not g.get("playoff") or len(sides) != 2 or {x["team"] for x in sides} != {a,b}:
+                continue
+            winner = max(sides, key=lambda x: x["pts"])["team"]
+            aa += winner == a
+            bb += winner == b
+        return aa, bb
 
     def play(ia, ib):
         aa = bb = 0
@@ -403,7 +424,7 @@ def outlook(league, season: str | None = None) -> dict:
     return {
         "available": True, "season": s, "rows": rows, "sims": OUTLOOK_SIMS,
         "reconstructed": True, "champion": champ,
-        "reason": "Reconstructed Elo simulation of the posted bracket. Not an archived snapshot.",
+        "reason": ("Reconstructed pre-playoff simulation, not the actual result. Actual champion: " + champ if champ else "Reconstructed Elo simulation of the posted bracket. Not an archived snapshot."),
     }
 
 
@@ -414,12 +435,14 @@ def fraud_items(league, season: str | None = None) -> dict:
         return {"ready": False, "season": s, "items": [], "reason": f"Season {s} does not have 5 logged regular-season games, so Fraud Watch stays off the page."}
     board = build_board(league, s)
     items = []
+    related = []
     stand = league.standings(s)
-    ordered = sorted(stand, key=lambda t: (-(t["w"] / t["gp"] if t.get("gp") else 0), -t.get("w", 0)))
+    ordered = sorted(stand, key=lambda t: (-(t["w"] / t["gp"] if t.get("gp") else 0), -t.get("w", 0), -(t.get("pf", 0)-t.get("pa", 0)), t["team"]))
     place = {t["team"]: i + 1 for i, t in enumerate(ordered)}
     for r in board["rows"]:
         p = place.get(r["team"], 99)
-        if abs(r["rank"] - p) >= 2 and r["gp"] >= 5:
+        if p != 99 and r["rank"] - p >= 2 and r["gp"] >= 5:
+            related.append(r["team"])
             items.append(
                 f"{r['team']} is {r['record']} and {p} in the table, but only No. {r['rank']} in reconstructed Power Rankings. Record is doing heavy lifting."
             )
@@ -429,4 +452,5 @@ def fraud_items(league, season: str | None = None) -> dict:
         "ready": True, "season": s, "items": items,
         "reason": "Fraud Watch is a public editorial column, not an official rating or badge.",
         "sample_size": f"Season {s} · {len(games)} logged regular-season games",
+        "related_teams": related,
     }

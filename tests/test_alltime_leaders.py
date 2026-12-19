@@ -92,15 +92,14 @@ def test_career_qualifier_scales_and_excludes_small_samples():
         games = [g for g in league.games(s) if not g.get("playoff")]
         teams = {sd["team"] for g in games for sd in g["sides"]}
         total += 2 * len(games) / len(teams)
-    need = math.ceil(total / 2 - 1e-9)
-    assert league.career_qualify() == need
+    assert league.career_qualify() == math.ceil(total / 2 - 1e-9) == 14
     assert league.career_qualify(playoffs=True) == 2
     out = agent.run_tool("leaders", {"stat": "gs", "season": "all", "n": 50})
-    assert f"Qualified: {need}+ games" in out.splitlines()[0]
+    assert "Qualified: 14+ games" in out.splitlines()[0]
     gp, _, _ = _per_game_totals()
     for line in _lines(out):
         name = line.split(". ", 1)[1].split(" (")[0]
-        assert gp[name] >= need, line
+        assert gp[name] >= 14, line
 
 
 def test_hidden_players_excluded_from_career():
