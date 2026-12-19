@@ -35,7 +35,7 @@ def load_s4_source() -> dict:
         return {"TX": [], "CONTRACTS4": [], "FREE_AGENTS": []}
     return json.loads(SOURCE_PATH.read_text())
 
-DEFAULT_DESKS = {"algorithm-repeat": "historian", "ivflight-trade": "insider", "remaining-free-agents": "insider", "roster-construction": "analyst", "most-to-prove": "hater", "fraud-watch": "hater"}
+DEFAULT_DESKS = {"algorithm-repeat": "historian", "ivflight-trade": "insider", "remaining-free-agents": "insider", "roster-construction": "analyst", "most-to-prove": "hater", "fraud-watch": "hater", "gm-rankings": "analyst"}
 _GENERATION_LOCK = asyncio.Lock()
 
 SETTINGS_AUTO_GENERATE = "auto_generate"
@@ -99,6 +99,16 @@ async def facts_for_angle(angle: str) -> dict:
             "event_ids": [f"fraud-watch:s{col['season']}"],
             "unknown": ["Fraud Watch is opinion from logged stats. It is not an official rating or badge."],
         }
+        facts["hash"] = fact_hash({k: facts[k] for k in facts if k != "hash"})
+        return facts
+    if angle == "gm-rankings":
+        from .data import League
+        from .front_office import build_board, editorial_facts
+        from .editorial_facts import fact_hash
+        league = League(url=os.environ.get("LEAGUE_DATA_URL") or None)
+        league.load()
+        board = build_board(league, None)
+        facts = editorial_facts(board)
         facts["hash"] = fact_hash({k: facts[k] for k in facts if k != "hash"})
         return facts
     return await current_offseason_facts(angle)

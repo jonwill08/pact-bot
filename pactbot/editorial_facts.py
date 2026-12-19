@@ -22,6 +22,7 @@ ANGLE_TITLES = {
     "roster-construction": "Season 4 roster construction",
     "most-to-prove": "Players with the most to prove",
     "fraud-watch": "Fraud Watch",
+    "gm-rankings": "GM Power Rankings",
 }
 
 

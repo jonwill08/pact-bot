@@ -18,6 +18,7 @@ ANGLES = [
     "roster-construction",
     "most-to-prove",
     "fraud-watch",
+    "gm-rankings",
 ]
 
 
