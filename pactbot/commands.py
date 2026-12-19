@@ -18,7 +18,14 @@ def fmt(v, pct=False):
 
 
 def season_choice(league: League) -> list[app_commands.Choice[str]]:
-    return [app_commands.Choice(name=f"Season {s}", value=s) for s in league.seasons()]
+    seasons = list(league.seasons())
+    rec = str(league.recording or "")
+    if rec and rec not in seasons:
+        seasons.append(rec)
+    if league.raw.get("contracts_s4") and "4" not in seasons:
+        seasons.append("4")
+    seasons = sorted(set(seasons), key=lambda s: int(s) if str(s).isdigit() else 0)
+    return [app_commands.Choice(name=f"Season {s}", value=s) for s in seasons]
 
 
 def stats_embed(league: League, name: str, season: str | None, site: str) -> discord.Embed:
@@ -273,6 +280,7 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
         await inter.response.send_message(embed=discord.Embed(title="Award race", description=award_race(league), color=ORANGE, url=site or None))
 
     from . import rankings as R
+    from . import front_office as FO
 
     def news_link(season: str, section: str) -> str | None:
         if not site:
@@ -327,6 +335,28 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
         lines = [f"`#{r['seed']}` **{r['team']}** {r['pct']:.1f}%" for r in board["rows"]]
         e = discord.Embed(title=f"Season {board['season']} championship outlook", description="\n".join(lines), color=ORANGE, url=url)
         e.set_footer(text=board["reason"])
+        await inter.response.send_message(embed=e)
+
+    @tree.command(name="gmrankings", description="Unofficial GM Power Rankings for the eight captains", guild=guild)
+    @app_commands.autocomplete(season=season_autocomplete)
+    async def gmrankings(inter: discord.Interaction, season: str | None = None):
+        league.maybe_refresh()
+        board = FO.build_board(league, season)
+        url = news_link(board["season"], "office")
+        e = discord.Embed(title=f"Season {board['season']} Front Office", description=FO.rankings_text(board)[:3900], color=ORANGE, url=url)
+        await inter.response.send_message(embed=e)
+
+    @tree.command(name="frontoffice", description="Front Office report card for a team", guild=guild)
+    @app_commands.autocomplete(team=team_autocomplete_any, season=season_autocomplete)
+    async def frontoffice(inter: discord.Interaction, team: str, season: str | None = None):
+        league.maybe_refresh()
+        board = FO.build_board(league, season)
+        card = FO.card_for_team(board, team)
+        url = news_link(board["season"], "office")
+        if not card:
+            await inter.response.send_message(embed=discord.Embed(title="Front Office", description=board["reason"] if board.get("unavailable") else f"No posted captain desk for **{team}**.", color=ORANGE, url=url))
+            return
+        e = discord.Embed(title=f"Front Office · {card['team']}", description=FO.office_text(card, board)[:3900], color=ORANGE, url=url)
         await inter.response.send_message(embed=e)
 
 
@@ -475,19 +505,29 @@ def simulate_trade(league: League, team_a: str, players_a: str, team_b: str, pla
 
 
 def contract_value(league: League, name: str) -> str:
+    from . import front_office as FO
+    board = FO.build_board(league, None)
+    if board.get("unavailable") and board["season"] == "4" and FO.database_moves_enabled():
+        return "Contract value unavailable. " + board["reason"]
+    hit = FO.player_value(board, name)
     sheet = next((book for book in _books(league) for row in book.get("rows", []) if _active(row) and name in (row[0], row[1])), None)
     row = next((row for row in (sheet or {}).get("rows", []) if _active(row) and name in (row[0], row[1])), None)
     season = _season_for_stats(league)
     line = league.player_line(name, season)
+    if hit:
+        window = "prior-season Game Score" if hit["window"] == "prior" else f"Season {board['season']} Game Score"
+        bits = [f"{hit['team']} · qualified value {hit['perYear']:.2f} {window} per remaining year ({hit['years']} yr, {hit['gp']} GP)."]
+        bits.append("Unknown players, unresolved years, and bench refunds are not graded.")
+        if line:
+            bits.append(f"Season {season} line: {fmt(line.get('pts'))} pts, {fmt(line.get('reb'))} reb, {fmt(line.get('ast'))} ast.")
+        return "\n".join(bits)
     if not row:
         deal = "No posted Season 4 contract."
     else:
         deal = f"{sheet['team']} · {row[2]}"
     if not line:
-        return f"{deal}\nNo recent box-score line to compare."
-    years = _remaining(row) if row else None
-    per_year = f"{line['pts'] / years:.1f} points per remaining year" if years else "Years not posted"
-    return f"{deal}\nSeason {season}: {fmt(line['pts'])} pts, {fmt(line['reb'])} reb, {fmt(line['ast'])} ast, grade {line['grd']}.\n{per_year}."
+        return f"{deal}\nNo qualified value. Need a verified gamertag, posted years, and {FO.VALUE_MIN_GP}+ games in the production window."
+    return f"{deal}\nSeason {season}: {fmt(line['pts'])} pts, {fmt(line['reb'])} reb, {fmt(line['ast'])} ast, grade {line['grd']}.\nUnofficial Front Office value was not graded."
 
 
 def rivalry_text(league: League, a: str, b: str) -> str:
@@ -550,3 +590,4 @@ def award_race(league: League) -> str:
     lines = [f"Season {season} awards are not posted. Game Score leaders:"]
     lines += [f"`{i}.` **{p['player']}** {fmt(p['gs'])} · {p['team']}" for i, p in enumerate(leaders, 1)]
     return "\n".join(lines)
+

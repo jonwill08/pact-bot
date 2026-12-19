@@ -103,6 +103,8 @@ def desks_for_event(kind: str) -> tuple[str, ...]:
         return ("historian", "analyst")
     if kind == "championship":
         return ("reporter", "historian")
+    if kind in ("gm-rankings", "front-office"):
+        return ("analyst",)
     if kind in DESKS:
         return (kind,)
     return ()
