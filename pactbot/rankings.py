@@ -241,10 +241,12 @@ def stock_board(league, season: str | None = None) -> dict:
         if abs(score_delta) > 1e-9 and abs(one) / abs(score_delta) >= 0.9 and abs(rank_delta) < TEAM_RANK_SPOTS:
             continue
         direction = "up" if rank_delta > 0 or (rank_delta == 0 and score_delta > 0) else "down"
-        if direction == "up":
-            item = f"{r['team']} climbed from No. {prev['rank']} to No. {r['rank']} ({r['record']}), last 3 logged games {r['form_line']}. That's a run, not one box."
+        if abs(rank_delta) >= TEAM_RANK_SPOTS:
+            moved = f"reconstructed rank moved {prev['rank']} → {r['rank']}"
         else:
-            item = f"{r['team']} slid from No. {prev['rank']} to No. {r['rank']} at {r['record']}. Last 3 logged games went {r['form_line']} — the market caught up."
+            moved = f"ranking score moved {prev['score']:.2f} → {r['score']:.2f}"
+        verb = "jumped" if direction == "up" else "slipped"
+        item = f"{r['team']} {verb} because {moved} ({r['record']}, last 3 {r['form_line']})."
         (up if direction == "up" else down).append(item)
     return {"season": s, "ready": True, "up": up[:6], "down": down[:6], "reason": "Last 3 logged games vs the 3 before that."}
 
@@ -419,7 +421,7 @@ def fraud_items(league, season: str | None = None) -> dict:
         p = place.get(r["team"], 99)
         if abs(r["rank"] - p) >= 2 and r["gp"] >= 5:
             items.append(
-                f"{r['team']} is walking around at {r['record']} and {p} in the table, but only No. {r['rank']} in reconstructed Power Rankings. Record's doing heavy lifting. That's the bit, not a badge."
+                f"{r['team']} is {r['record']} and {p} in the table, but only No. {r['rank']} in reconstructed Power Rankings. Record is doing heavy lifting."
             )
         if len(items) >= 6:
             break
