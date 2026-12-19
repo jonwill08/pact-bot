@@ -1,0 +1,413 @@
+"""Generate, ground, store, and publish Pact Network columns. Failures never raise into the bot loop."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+import httpx
+from psycopg.types.json import Jsonb
+
+from . import journalists, llm
+from .editorial_facts import (
+    packet_for_game,
+    packet_for_moves,
+    prompt_for,
+    season4_offseason_packets,
+    validate_article,
+)
+from .journalists import desks_for_event, journalist
+from .postgres_state import PostgresState
+
+log = logging.getLogger("pactbot.editorial")
+
+SAMPLE_PATH = Path(__file__).resolve().parent / "data" / "editorial_samples.json"
+SOURCE_PATH = Path(__file__).resolve().parent / "data" / "season4_editorial_source.json"
+
+
+def load_s4_source() -> dict:
+    if not SOURCE_PATH.is_file():
+        return {"TX": [], "CONTRACTS4": [], "FREE_AGENTS": []}
+    return json.loads(SOURCE_PATH.read_text())
+SETTINGS_AUTO_GENERATE = "auto_generate"
+SETTINGS_AUTO_PUBLISH = "auto_publish"
+
+
+def auto_generate_enabled(env=None) -> bool:
+    env = os.environ if env is None else env
+    return (env.get("EDITORIAL_AUTO_GENERATE") or "0").strip() == "1"
+
+
+def auto_publish_enabled(env=None) -> bool:
+    env = os.environ if env is None else env
+    return (env.get("EDITORIAL_AUTO_PUBLISH") or "0").strip() == "1"
+
+
+def max_per_event(env=None) -> int:
+    env = os.environ if env is None else env
+    try:
+        return max(1, min(int(env.get("EDITORIAL_MAX_PER_EVENT") or "3"), 5))
+    except ValueError:
+        return 3
+
+
+def max_per_day(env=None) -> int:
+    env = os.environ if env is None else env
+    try:
+        return max(1, min(int(env.get("EDITORIAL_MAX_PER_DAY") or "8"), 24))
+    except ValueError:
+        return 8
+
+
+def slugify(parts: list[str]) -> str:
+    raw = "-".join(re.sub(r"[^a-z0-9]+", "-", (p or "").lower()).strip("-") for p in parts)
+    raw = re.sub(r"-{2,}", "-", raw).strip("-")
+    return (raw or "column")[:80]
+
+
+def parse_model_json(text: str) -> dict | None:
+    if not text:
+        return None
+    blob = text.strip()
+    if blob.startswith("```"):
+        blob = re.sub(r"^```(?:json)?\s*", "", blob)
+        blob = re.sub(r"\s*```$", "", blob)
+    try:
+        data = json.loads(blob)
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", blob, re.S)
+        if not m:
+            return None
+        try:
+            data = json.loads(m.group(0))
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(data, dict):
+        return None
+    paras = data.get("paragraphs") or data.get("blocks") or []
+    clean = []
+    for p in paras:
+        if isinstance(p, str) and p.strip():
+            clean.append({"kind": "fact", "text": p.strip()})
+        elif isinstance(p, dict) and str(p.get("text") or "").strip():
+            kind = "opinion" if str(p.get("kind") or "").lower() == "opinion" else "fact"
+            clean.append({"kind": kind, "text": str(p["text"]).strip()})
+    data["paragraphs"] = clean
+    data["headline"] = str(data.get("headline") or "").strip()
+    data["dek"] = str(data.get("dek") or data.get("summary") or "").strip()
+    return data
+
+
+def fallback_article(desk: str, facts: dict) -> dict:
+    """Deterministic narration used when the provider is down. Still grounded in FACTS."""
+    j = journalist(desk)
+    sample = facts.get("sample_size") or ""
+    if facts.get("angle") == "ivflight-trade":
+        move = facts.get("move") or {}
+        who = ", ".join(move.get("who") or [])
+        headline = "EJ and Vee complete the IvFlight trade."
+        dek = str(move.get("note") or "")
+        paras = [
+            {"kind": "fact", "text": f"On {move.get('date')}, {move.get('team')} logged a {move.get('type')} involving {who}."},
+            {"kind": "fact", "text": str(move.get("note") or "")},
+            {"kind": "fact", "text": facts.get("ivflight_terms") or ""},
+            {"kind": "fact", "text": sample},
+        ]
+    elif facts.get("angle") == "algorithm-repeat":
+        headline = "Team Algorithm returns as Season 3 champion."
+        dek = "JohnnyNoHands won Season 3 MVP and Finals MVP. Season 4 has no logged games."
+        paras = [
+            {"kind": "fact", "text": "Team Algorithm won Season 3. JohnnyNoHands is listed as Season 3 MVP and Finals MVP."},
+            {"kind": "fact", "text": f"The Season 4 Algorithm sheet posts {facts.get('season4_used')} of {facts.get('season4_cap')} tokens and {facts.get('season4_roster_size')} players."},
+            {"kind": "fact", "text": facts.get("roster_rule") or ""},
+            {"kind": "fact", "text": sample},
+        ]
+    elif facts.get("angle") == "remaining-free-agents":
+        tags = [r.get("gamertag") or r.get("display") for r in facts.get("free_agents") or []]
+        headline = f"{facts.get('count')} players remain on the free-agent list."
+        dek = "Posted Discord free-agent role snapshot. No team interest is recorded here."
+        paras = [
+            {"kind": "fact", "text": "Gamertags on the list: " + ", ".join(t for t in tags if t) + "."},
+            {"kind": "fact", "text": sample},
+            {"kind": "opinion", "text": "Until a signing is posted, none of these names are on a Season 4 sheet."} if j["desk"] != "reporter" else {"kind": "fact", "text": "No Season 4 signing is attached to this list in FACTS."},
+        ]
+    elif facts.get("angle") == "roster-construction":
+        bits = [f"{t['team']} {t['used']}/{t['cap']} tokens, {t['roster_size']} players" for t in facts.get("teams") or []]
+        headline = "Season 4 sheets show how each roster is built."
+        dek = f"Posted token totals: {facts.get('token_total_used')} used of {facts.get('token_total_cap')}."
+        paras = [
+            {"kind": "fact", "text": "; ".join(bits) + "."},
+            {"kind": "fact", "text": facts.get("roster_rule") or ""},
+            {"kind": "fact", "text": sample},
+        ]
+    elif facts.get("angle") == "most-to-prove":
+        names = [p["gamertag"] for p in facts.get("players") or []]
+        headline = "The Season 4 names with the most to prove."
+        dek = "Opinion from posted contracts and Season 3 awards. Season 4 has 0 games."
+        paras = [{"kind": "fact", "text": p["facts"] + " " + p["sample"]} for p in facts.get("players") or []]
+        paras.append({"kind": "opinion", "text": "Those are the ledger items. What they mean on the floor is still unplayed: " + ", ".join(names) + "."})
+        paras.append({"kind": "fact", "text": sample})
+    elif facts.get("kind") == "game":
+        g = facts.get("game") or {}
+        headline = g.get("recap") or f"{' vs '.join(g.get('teams') or [])} {g.get('score')}"
+        dek = f"{g.get('label') or 'Logged game'}" + (f" · {g['date']}" if g.get("date") else "")
+        paras = [
+            {"kind": "fact", "text": headline},
+            {"kind": "fact", "text": sample},
+        ]
+    else:
+        rows = facts.get("moves") or []
+        headline = "Posted league development."
+        dek = sample
+        line = "; ".join(
+            f"{m.get('date')} {m.get('team')} {m.get('type')} {', '.join(m.get('who') or [])}"
+            for m in rows
+        ) or sample
+        paras = [{"kind": "fact", "text": line}, {"kind": "fact", "text": sample}]
+    paras = [p for p in paras if str(p.get("text") or "").strip()]
+    if j["desk"] == "hater" and facts.get("angle"):
+        paras.insert(-1, {"kind": "opinion", "text": "That is the sheet. The basketball argument starts there, not in guesswork."})
+        if facts.get("angle") == "ivflight-trade":
+            headline = "Vee sent the back-to-back MVP to EJ. The log is the log."
+        elif facts.get("angle") == "most-to-prove":
+            headline = "Season 4 has zero games. These names still have something to answer."
+        elif facts.get("angle") == "algorithm-repeat":
+            headline = "Algorithm has the banner. Season 4 has not tipped."
+    if j["desk"] == "reporter" and facts.get("angle") == "algorithm-repeat":
+        headline = "Algorithm are the Season 3 champions."
+    return {"headline": headline[:160], "dek": dek[:400], "paragraphs": paras}
+
+
+async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None, cfg: llm.AIConfig | None = None) -> dict:
+    cfg = cfg or llm.load_config()
+    draft = None
+    if cfg.enabled:
+        system, user = prompt_for(desk, facts)
+        own = http is None
+        client = http or httpx.AsyncClient(timeout=45)
+        try:
+            raw = await llm.complete_text(client, cfg, system, user)
+            draft = parse_model_json(raw)
+        except Exception:
+            log.exception("editorial complete failed")
+            draft = None
+        finally:
+            if own:
+                await client.aclose()
+    if not draft:
+        draft = fallback_article(desk, facts)
+    errors = validate_article(draft, facts, desk)
+    if errors:
+        log.warning("editorial grounding failed (%s): %s", desk, errors)
+        retry = fallback_article(desk, facts)
+        retry_errors = validate_article(retry, facts, desk)
+        if retry_errors:
+            raise ValueError("grounding failed: " + "; ".join(retry_errors))
+        draft = retry
+        draft["grounding_repaired"] = True
+    draft["desk"] = desk
+    draft["journalist_id"] = journalist(desk)["id"]
+    return draft
+
+
+def article_row(desk: str, facts: dict, draft: dict, status: str = "review") -> dict:
+    j = journalist(desk)
+    season = facts.get("season") or "s4"
+    slug = slugify(["ed", season, j["id"], facts.get("angle") or facts.get("kind"), facts.get("hash", "")[:10]])
+    body = "\n\n".join(p["text"] for p in draft["paragraphs"])
+    return {
+        "article_id": str(uuid.uuid4()),
+        "slug": slug,
+        "journalist_id": j["id"],
+        "season": season,
+        "desk": j["desk"],
+        "headline": draft["headline"],
+        "dek": draft["dek"],
+        "body": body,
+        "paragraphs": draft["paragraphs"],
+        "related_players": facts.get("related_players") or [],
+        "related_teams": facts.get("related_teams") or (facts.get("game") or {}).get("teams") or [],
+        "related_games": [str(k) for k in [((facts.get("game") or {}).get("key"))] if k],
+        "source_event_ids": facts.get("event_ids") or [],
+        "league_revision": facts.get("league_revision"),
+        "sample_size_note": facts.get("sample_size") or "",
+        "category": {"insider": "transaction", "analyst": "record", "hater": "transaction", "historian": "record", "reporter": "game"}.get(j["desk"], "transaction"),
+        "grounding": facts,
+        "fact_hash": facts["hash"],
+        "status": status,
+        "auto_generated": True,
+    }
+
+
+class EditorialStore:
+    def __init__(self, dsn: str | None = None):
+        self.db = PostgresState(dsn if dsn is not None else os.environ.get("PACT_DATABASE_URL", ""))
+
+    async def setting(self, key: str, default=None):
+        try:
+            async with self.db.connection() as conn:
+                cur = await conn.execute(
+                    "SELECT value FROM pact_private.editorial_settings WHERE key=%s", (key,))
+                row = await cur.fetchone()
+                return row[0] if row else default
+        except Exception:
+            log.exception("editorial setting read failed")
+            return default
+
+    async def count_today(self) -> int:
+        async with self.db.connection() as conn:
+            cur = await conn.execute(
+                "SELECT count(*) FROM pact_private.editorial_articles "
+                "WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'America/New_York') "
+                "AT TIME ZONE 'America/New_York'")
+            return int((await cur.fetchone())[0])
+
+    async def insert_article(self, row: dict) -> str | None:
+        """Insert a review draft. Returns slug, or None on duplicate/failure."""
+        sql = """
+            INSERT INTO pact_private.editorial_articles (
+                article_id, slug, journalist_id, season, desk, headline, dek, body, paragraphs,
+                related_players, related_teams, related_games, source_event_ids, league_revision,
+                sample_size_note, grounding, fact_hash, status, auto_generated
+            ) VALUES (
+                %s::uuid, %s, %s, %s, %s, %s, %s, %s, %s::jsonb,
+                %s, %s, %s, %s, %s,
+                %s, %s::jsonb, %s, %s, %s
+            )
+            ON CONFLICT (journalist_id, fact_hash) DO NOTHING
+            RETURNING slug
+        """
+        async with self.db.connection() as conn:
+            cur = await conn.execute(
+                sql,
+                (
+                    row["article_id"], row["slug"], row["journalist_id"], row["season"], row["desk"],
+                    row["headline"], row["dek"], row["body"], Jsonb(row["paragraphs"]),
+                    row["related_players"], row["related_teams"], row["related_games"],
+                    row["source_event_ids"], row["league_revision"], row["sample_size_note"],
+                    Jsonb(row["grounding"]), row["fact_hash"], row["status"], row["auto_generated"],
+                ),
+            )
+            got = await cur.fetchone()
+            return got[0] if got else None
+
+    async def set_status(self, slug: str, status: str) -> bool:
+        async with self.db.connection() as conn:
+            if status == "published":
+                cur = await conn.execute(
+                    "UPDATE pact_private.editorial_articles SET status='published', updated_at=now(), "
+                    "published_at=coalesce(published_at, now()), retracted_at=NULL "
+                    "WHERE slug=%s AND status IN ('draft','review','published') RETURNING slug",
+                    (slug,),
+                )
+            elif status == "retracted":
+                cur = await conn.execute(
+                    "UPDATE pact_private.editorial_articles SET status='retracted', updated_at=now(), "
+                    "retracted_at=now() WHERE slug=%s AND status='published' RETURNING slug",
+                    (slug,),
+                )
+            elif status == "review":
+                cur = await conn.execute(
+                    "UPDATE pact_private.editorial_articles SET status='review', updated_at=now() "
+                    "WHERE slug=%s AND status IN ('draft','review') RETURNING slug",
+                    (slug,),
+                )
+            else:
+                return False
+            return await cur.fetchone() is not None
+
+
+def _bool_setting(value, default=False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, dict) and "enabled" in value:
+        return bool(value["enabled"])
+    return str(value).strip().lower() in ("1", "true", "yes")
+
+
+async def generate_for_facts(desk: str, facts: dict, store: EditorialStore | None = None, http=None, cfg=None) -> dict:
+    draft = await narrate(desk, facts, http=http, cfg=cfg)
+    row = article_row(desk, facts, draft, status="review")
+    if auto_publish_enabled():
+        row["status"] = "published"
+        row["published_at"] = datetime.now(timezone.utc).isoformat()
+    if store and store.db.configured:
+        try:
+            slug = await store.insert_article(row)
+            row["stored"] = bool(slug)
+            if slug:
+                row["slug"] = slug
+            else:
+                row["duplicate"] = True
+        except Exception:
+            log.exception("editorial persist failed")
+            row["stored"] = False
+    return row
+
+
+async def maybe_after_event(kind: str, payload: dict, league_raw: dict | None = None) -> list[dict]:
+    """Called after a confirmed save. Never raises. No-op unless auto-generate is on."""
+    try:
+        if not auto_generate_enabled():
+            return []
+        store = EditorialStore()
+        db_flag = await store.setting(SETTINGS_AUTO_GENERATE, True) if store.db.configured else True
+        if store.db.configured and not _bool_setting(db_flag, True):
+            return []
+        if store.db.configured:
+            try:
+                if await store.count_today() >= max_per_day():
+                    log.info("editorial daily cap reached")
+                    return []
+            except Exception:
+                log.exception("editorial cap check failed")
+                return []
+        desks = desks_for_event(kind)[: max_per_event()]
+        facts = None
+        season = payload.get("season") or "s4"
+        revision = payload.get("revision")
+        if kind == "game" and payload.get("game"):
+            facts = packet_for_game(payload["game"], season, revision, league_raw)
+        elif kind == "moves" and payload.get("moves"):
+            facts = packet_for_moves(payload["moves"], season, revision, payload.get("pid"))
+        if not facts:
+            return []
+        out = []
+        for desk in desks:
+            out.append(await generate_for_facts(desk, facts, store=store if store.db.configured else None))
+        return out
+    except Exception:
+        log.exception("editorial after-event failed")
+        return []
+
+
+def load_sample_articles() -> list[dict]:
+    if not SAMPLE_PATH.is_file():
+        return []
+    return json.loads(SAMPLE_PATH.read_text())
+
+
+async def draft_season4_samples(moves: list[dict], contracts4: list[dict], free_agents: list, http=None, cfg=None) -> list[dict]:
+    mapping = {
+        "algorithm-repeat": "historian",
+        "ivflight-trade": "insider",
+        "remaining-free-agents": "insider",
+        "roster-construction": "analyst",
+        "most-to-prove": "hater",
+    }
+    extra = [
+        ("algorithm-repeat", "reporter"),
+        ("ivflight-trade", "hater"),
+    ]
+    packets = {p["angle"]: p for p in season4_offseason_packets(moves, contracts4, free_agents)}
+    rows = []
+    for angle, desk in list(mapping.items()) + extra:
+        facts = packets[angle]
+        rows.append(await generate_for_facts(desk, facts, store=None, http=http, cfg=cfg))
+    return rows

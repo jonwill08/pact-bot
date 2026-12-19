@@ -81,6 +81,8 @@ async def run() -> None:
     from .digest import build_digest
     from . import find_missing
     find_missing.setup(tree, league, guild, asker)
+    from . import editorial_commands
+    editorial_commands.setup(tree, guild)
 
     @tree.command(name="digest", description="Preview this week's league digest (only you see it)", guild=guild)
     async def digest_cmd(interaction: discord.Interaction):
@@ -133,15 +135,20 @@ async def run() -> None:
         log.info("Logged in as %s; synced %d slash commands", client.user, len(synced))
 
     tasks = [client.start(token), digest_loop()]
+    from .editorial_http import install
     if secret:
         from .mcp_server import build
         mcp = build(client, guild_id, league, secret, categories)
         app = mcp.streamable_http_app()
-        server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info"))
-        tasks.append(server.serve())
+        install(app)
         log.info("MCP connector on port %d at /<MCP_SECRET>/mcp", port)
     else:
-        log.info("MCP_SECRET not set: running the bot only, no connector")
+        from starlette.applications import Starlette
+        app = Starlette()
+        install(app)
+        log.info("MCP_SECRET not set: editorial HTTP only on port %d", port)
+    server = uvicorn.Server(uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info"))
+    tasks.append(server.serve())
     await asyncio.gather(*tasks)
 
 

@@ -1,0 +1,907 @@
+[
+  {
+    "article_id": "b15b4b2c-4fed-4a8c-b762-b6ba3719cd99",
+    "slug": "ed-s4-ione-march-algorithm-repeat-3c735f8e5d",
+    "journalist_id": "ione-march",
+    "season": "s4",
+    "desk": "historian",
+    "headline": "Team Algorithm returns as Season 3 champion.",
+    "dek": "JohnnyNoHands won Season 3 MVP and Finals MVP. Season 4 has no logged games.",
+    "body": "Team Algorithm won Season 3. JohnnyNoHands is listed as Season 3 MVP and Finals MVP.\n\nThe Season 4 Algorithm sheet posts 9 of 13 tokens and 6 players.\n\nFrom Season 4, a team lists 4 to 6 players besides the captain.\n\nSeason 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.",
+    "paragraphs": [
+      {
+        "kind": "fact",
+        "text": "Team Algorithm won Season 3. JohnnyNoHands is listed as Season 3 MVP and Finals MVP."
+      },
+      {
+        "kind": "fact",
+        "text": "The Season 4 Algorithm sheet posts 9 of 13 tokens and 6 players."
+      },
+      {
+        "kind": "fact",
+        "text": "From Season 4, a team lists 4 to 6 players besides the captain."
+      },
+      {
+        "kind": "fact",
+        "text": "Season 3 is complete. Season 4 has no logged games, so repeat odds are not calculated."
+      }
+    ],
+    "related_players": [
+      "rkwilli35_",
+      "VenmoNote",
+      "B Evans 4",
+      "JohnnyNoHands",
+      "JohnnyNoHands"
+    ],
+    "related_teams": [
+      "Team Algorithm"
+    ],
+    "related_games": [],
+    "source_event_ids": [
+      "season:s3-champion",
+      "sheet:s4-algorithm"
+    ],
+    "league_revision": null,
+    "sample_size_note": "Season 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.",
+    "grounding": {
+      "kind": "championship",
+      "angle": "algorithm-repeat",
+      "title": "Algorithm's Season 4 repeat bid",
+      "season": "s4",
+      "event_ids": [
+        "season:s3-champion",
+        "sheet:s4-algorithm"
+      ],
+      "league_revision": null,
+      "sample_size": "Season 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.",
+      "unknown": [
+        "Unposted terms and unlogged Season 4 games are not known."
+      ],
+      "champion": "Team Algorithm",
+      "champion_season": "s3",
+      "season4_cap": 13,
+      "season4_used": 9,
+      "season4_roster_size": 6,
+      "roster_rule": "From Season 4, a team lists 4 to 6 players besides the captain.",
+      "roster": [
+        {
+          "display": "rk",
+          "gamertag": "rkwilli35_",
+          "terms": "3 yrs (2 left)",
+          "years_left": "2 yrs"
+        },
+        {
+          "display": "Whitty",
+          "gamertag": "VenmoNote",
+          "terms": "2 yrs \u00b7 guaranteed starter (1 left)",
+          "years_left": "1 yr"
+        },
+        {
+          "display": "Casper",
+          "gamertag": "B Evans 4",
+          "terms": "2 yrs (re-signed)",
+          "years_left": "2 yrs"
+        },
+        {
+          "display": "deathreaux",
+          "gamertag": "JohnnyNoHands",
+          "terms": "3 yrs (2 left)",
+          "years_left": "2 yrs"
+        },
+        {
+          "display": "Bljr4",
+          "gamertag": null,
+          "terms": "1 yr + team option (exercised)",
+          "years_left": "1 yr"
+        },
+        {
+          "display": "Freak_unapologetically",
+          "gamertag": null,
+          "terms": "1 yr \u00b7 signed Dec 17",
+          "years_left": "1 yr"
+        }
+      ],
+      "sheet_note": "Pre-Season 4 sheet, posted by SLIMEMAL80 as Team Mal, Dec 17 \u00b7 12:05 PM (edited). Says 9 tokens used, 4 left, 0 roster spots.",
+      "mvp": "JohnnyNoHands",
+      "mvp_awards": [
+        "Season 3 MVP",
+        "Season 3 Finals MVP"
+      ],
+      "related_players": [
+        "rkwilli35_",
+        "VenmoNote",
+        "B Evans 4",
+        "JohnnyNoHands",
+        "JohnnyNoHands"
+      ],
+      "related_teams": [
+        "Team Algorithm"
+      ],
+      "hash": "3c735f8e5dfc0d69ca747b3aebf7499d54883893"
+    },
+    "fact_hash": "3c735f8e5dfc0d69ca747b3aebf7499d54883893",
+    "status": "review",
+    "auto_generated": true
+  },
+  {
+    "article_id": "8daf6afd-a9bd-44ea-9b10-3b5579321794",
+    "slug": "ed-s4-reed-callaway-ivflight-trade-e28e4e5946",
+    "journalist_id": "reed-callaway",
+    "season": "s4",
+    "desk": "insider",
+    "headline": "EJ and Vee complete the IvFlight trade.",
+    "dek": "EJ sends IICertifiedII (Joker), Black00woTTV and HimSnacksTTV (Snacks) to Team Vee for IvFlight (Flight). Shown in both teams' Pre-Season 4 updates (EJ 11:49 AM, Vee 11:53 AM).",
+    "body": "On Dec 17, Team EJ logged a Trade involving IvFlight, IICertifiedII, Black00woTTV, HimSnacksTTV.\n\nEJ sends IICertifiedII (Joker), Black00woTTV and HimSnacksTTV (Snacks) to Team Vee for IvFlight (Flight). Shown in both teams' Pre-Season 4 updates (EJ 11:49 AM, Vee 11:53 AM).\n\n4 yrs max (2 left) on Team EJ after the trade. Season 3 sheet listed a max deal and back-to-back MVP.\n\nOne posted trade on Dec 17. No Season 4 box scores exist for the players involved.",
+    "paragraphs": [
+      {
+        "kind": "fact",
+        "text": "On Dec 17, Team EJ logged a Trade involving IvFlight, IICertifiedII, Black00woTTV, HimSnacksTTV."
+      },
+      {
+        "kind": "fact",
+        "text": "EJ sends IICertifiedII (Joker), Black00woTTV and HimSnacksTTV (Snacks) to Team Vee for IvFlight (Flight). Shown in both teams' Pre-Season 4 updates (EJ 11:49 AM, Vee 11:53 AM)."
+      },
+      {
+        "kind": "fact",
+        "text": "4 yrs max (2 left) on Team EJ after the trade. Season 3 sheet listed a max deal and back-to-back MVP."
+      },
+      {
+        "kind": "fact",
+        "text": "One posted trade on Dec 17. No Season 4 box scores exist for the players involved."
+      }
+    ],
+    "related_players": [
+      "IvFlight",
+      "IICertifiedII",
+      "Black00woTTV",
+      "HimSnacksTTV"
+    ],
+    "related_teams": [
+      "Team EJ",
+      "Team Vee"
+    ],
+    "related_games": [],
+    "source_event_ids": [
+      "move:Dec 17:IvFlight"
+    ],
+    "league_revision": null,
+    "sample_size_note": "One posted trade on Dec 17. No Season 4 box scores exist for the players involved.",
+    "grounding": {
+      "kind": "moves",
+      "angle": "ivflight-trade",
+      "title": "The IvFlight trade",
+      "season": "s4",
+      "event_ids": [
+        "move:Dec 17:IvFlight"
+      ],
+      "league_revision": null,
+      "sample_size": "One posted trade on Dec 17. No Season 4 box scores exist for the players involved.",
+      "unknown": [
+        "Unposted terms and unlogged Season 4 games are not known."
+      ],
+      "move": {
+        "date": "Dec 17",
+        "team": "Team EJ",
+        "type": "Trade",
+        "who": [
+          "IvFlight",
+          "IICertifiedII",
+          "Black00woTTV",
+          "HimSnacksTTV"
+        ],
+        "note": "EJ sends IICertifiedII (Joker), Black00woTTV and HimSnacksTTV (Snacks) to Team Vee for IvFlight (Flight). Shown in both teams' Pre-Season 4 updates (EJ 11:49 AM, Vee 11:53 AM)."
+      },
+      "ivflight_terms": "4 yrs max (2 left) on Team EJ after the trade. Season 3 sheet listed a max deal and back-to-back MVP.",
+      "outgoing_from_ej": [
+        "IICertifiedII",
+        "Black00woTTV",
+        "HimSnacksTTV"
+      ],
+      "incoming_to_ej": [
+        "IvFlight"
+      ],
+      "related_players": [
+        "IvFlight",
+        "IICertifiedII",
+        "Black00woTTV",
+        "HimSnacksTTV"
+      ],
+      "related_teams": [
+        "Team EJ",
+        "Team Vee"
+      ],
+      "hash": "e28e4e59465371308d9f0648abfa394c79daecaf"
+    },
+    "fact_hash": "e28e4e59465371308d9f0648abfa394c79daecaf",
+    "status": "review",
+    "auto_generated": true
+  },
+  {
+    "article_id": "c93e8cb1-03d4-4c2f-91d7-29a7bb31c904",
+    "slug": "ed-s4-reed-callaway-remaining-free-agents-66b0afdf62",
+    "journalist_id": "reed-callaway",
+    "season": "s4",
+    "desk": "insider",
+    "headline": "17 players remain on the free-agent list.",
+    "dek": "Posted Discord free-agent role snapshot. No team interest is recorded here.",
+    "body": "Gamertags on the list: kaveman_98, Beetle juice, BIG MICHAEL MICHAEL \u201cC/PF\u201d, Cowboy__Nation, dblack9, GuapoGotGameTTV, jay20gill, Ju1ce, Justincider___, Kdawg, Martino, NLS PG/SG, NSFW, WhySoSmooove, TakieseDRoberts, The1Uno_, Zino.\n\n17 names on the posted free-agent list. This is a roster snapshot, not a ranking.\n\nUntil a signing is posted, none of these names are on a Season 4 sheet.",
+    "paragraphs": [
+      {
+        "kind": "fact",
+        "text": "Gamertags on the list: kaveman_98, Beetle juice, BIG MICHAEL MICHAEL \u201cC/PF\u201d, Cowboy__Nation, dblack9, GuapoGotGameTTV, jay20gill, Ju1ce, Justincider___, Kdawg, Martino, NLS PG/SG, NSFW, WhySoSmooove, TakieseDRoberts, The1Uno_, Zino."
+      },
+      {
+        "kind": "fact",
+        "text": "17 names on the posted free-agent list. This is a roster snapshot, not a ranking."
+      },
+      {
+        "kind": "opinion",
+        "text": "Until a signing is posted, none of these names are on a Season 4 sheet."
+      }
+    ],
+    "related_players": [
+      "dblack9",
+      "GuapoGotGameTTV",
+      "jay20gill",
+      "Justincider___",
+      "WhySoSmooove",
+      "TakieseDRoberts",
+      "The1Uno_"
+    ],
+    "related_teams": [],
+    "related_games": [],
+    "source_event_ids": [
+      "role:free-agents"
+    ],
+    "league_revision": null,
+    "sample_size_note": "17 names on the posted free-agent list. This is a roster snapshot, not a ranking.",
+    "grounding": {
+      "kind": "moves",
+      "angle": "remaining-free-agents",
+      "title": "Players still in free agency",
+      "season": "s4",
+      "event_ids": [
+        "role:free-agents"
+      ],
+      "league_revision": null,
+      "sample_size": "17 names on the posted free-agent list. This is a roster snapshot, not a ranking.",
+      "unknown": [
+        "Players listed without a gamertag stay off the byline. No implied interest from any team."
+      ],
+      "count": 17,
+      "free_agents": [
+        {
+          "display": "kaveman_98",
+          "gamertag": null,
+          "note": ""
+        },
+        {
+          "display": "Beetle juice",
+          "gamertag": null,
+          "note": "Tone's reserve deal ended. Gamertag needed."
+        },
+        {
+          "display": "BIG MICHAEL MICHAEL \u201cC/PF\u201d",
+          "gamertag": null,
+          "note": ""
+        },
+        {
+          "display": "Cowboy__Nation",
+          "gamertag": null,
+          "note": ""
+        },
+        {
+          "display": "DBlack 3-4",
+          "gamertag": "dblack9",
+          "note": "Waived by Tre on Nov 16."
+        },
+        {
+          "display": "Guapo SF",
+          "gamertag": "GuapoGotGameTTV",
+          "note": "Tre's reserve deal ended."
+        },
+        {
+          "display": "Jay20gill",
+          "gamertag": "jay20gill",
+          "note": "Ahmad's reserve deal ended."
+        },
+        {
+          "display": "Ju1ce",
+          "gamertag": null,
+          "note": "Mace's reserve deal ended. Gamertag needed."
+        },
+        {
+          "display": "Justincider___",
+          "gamertag": "Justincider___",
+          "note": "Waived by Mace on Dec 2."
+        },
+        {
+          "display": "Kdawg",
+          "gamertag": null,
+          "note": ""
+        },
+        {
+          "display": "Martino",
+          "gamertag": null,
+          "note": "On Tre's Season 2 sheet with no gamertag; no box scores under that name."
+        },
+        {
+          "display": "NLS PG/SG",
+          "gamertag": null,
+          "note": "Dropped by Vee on Dec 14. No box scores under that name."
+        },
+        {
+          "display": "NSFW",
+          "gamertag": null,
+          "note": "Signed by Tone in Season 2. No box scores under that name."
+        },
+        {
+          "display": "Smooove 1-5",
+          "gamertag": "WhySoSmooove",
+          "note": "Tre's 1-year deal ended."
+        },
+        {
+          "display": "Tak/KD/JB/SGA/AI/KLAW",
+          "gamertag": "TakieseDRoberts",
+          "note": "Played for Vee in Season 2 as Kiese."
+        },
+        {
+          "display": "Uno (Kawhi/AD)",
+          "gamertag": "The1Uno_",
+          "note": "Ahmad's 1-year deal ended."
+        },
+        {
+          "display": "Zino",
+          "gamertag": null,
+          "note": ""
+        }
+      ],
+      "related_players": [
+        "dblack9",
+        "GuapoGotGameTTV",
+        "jay20gill",
+        "Justincider___",
+        "WhySoSmooove",
+        "TakieseDRoberts",
+        "The1Uno_"
+      ],
+      "related_teams": [],
+      "hash": "66b0afdf6288a13a81fc9d81863deceb4de3305d"
+    },
+    "fact_hash": "66b0afdf6288a13a81fc9d81863deceb4de3305d",
+    "status": "review",
+    "auto_generated": true
+  },
+  {
+    "article_id": "dfa134d7-8921-40aa-bcd2-e07d5ce7151f",
+    "slug": "ed-s4-sable-quinton-roster-construction-b2eb0b9e9b",
+    "journalist_id": "sable-quinton",
+    "season": "s4",
+    "desk": "analyst",
+    "headline": "Season 4 sheets show how each roster is built.",
+    "dek": "Posted token totals: 73 used of 99.",
+    "body": "Team EJ 10/13 tokens, 5 players; Team Vee 11/12 tokens, 6 players; Team Tone 10/13 tokens, 7 players; Team Tre 5/12 tokens, 5 players; Team Mace 10/12 tokens, 6 players; Team Ahmad 6/12 tokens, 5 players; Team Cut 12/12 tokens, 6 players; Team Algorithm 9/13 tokens, 6 players.\n\n4 to 6 players besides the captain.\n\nPosted Pre-Season 4 sheets only. Token counts are as written on those sheets.",
+    "paragraphs": [
+      {
+        "kind": "fact",
+        "text": "Team EJ 10/13 tokens, 5 players; Team Vee 11/12 tokens, 6 players; Team Tone 10/13 tokens, 7 players; Team Tre 5/12 tokens, 5 players; Team Mace 10/12 tokens, 6 players; Team Ahmad 6/12 tokens, 5 players; Team Cut 12/12 tokens, 6 players; Team Algorithm 9/13 tokens, 6 players."
+      },
+      {
+        "kind": "fact",
+        "text": "4 to 6 players besides the captain."
+      },
+      {
+        "kind": "fact",
+        "text": "Posted Pre-Season 4 sheets only. Token counts are as written on those sheets."
+      }
+    ],
+    "related_players": [
+      "omgimsobricked",
+      "IvFlight",
+      "StayPaidTwan",
+      "MellyDinero",
+      "IICertifiedII",
+      "Black00woTTV",
+      "HimSnacksTTV",
+      "EXGKILLA",
+      "Sam_iwnl1",
+      "DreLimitz-",
+      "ImBugzBunnyy",
+      "Rayskii914",
+      "Philly(SF)",
+      "Backdoor__K3",
+      "Julian Stephens Jr",
+      "hunchochan",
+      "EmanDaGawd2140",
+      "X-iEatBots-X",
+      "Slummyy20",
+      "BLACKMIGO141",
+      "IIHARRYII",
+      "E_vO94",
+      "B_W1llz22",
+      "GGucci187",
+      "Yvng_co1725",
+      "shuHEEM",
+      "ZiggyAlk",
+      "Symmph",
+      "jolo117",
+      "bruisercarter",
+      "Mohskee420",
+      "Steezonaut",
+      "CashoutAC",
+      "IHoop4Kobe_hb",
+      "rkwilli35_",
+      "VenmoNote",
+      "B Evans 4",
+      "JohnnyNoHands"
+    ],
+    "related_teams": [
+      "Team EJ",
+      "Team Vee",
+      "Team Tone",
+      "Team Tre",
+      "Team Mace",
+      "Team Ahmad",
+      "Team Cut",
+      "Team Algorithm"
+    ],
+    "related_games": [],
+    "source_event_ids": [
+      "sheets:s4"
+    ],
+    "league_revision": null,
+    "sample_size_note": "Posted Pre-Season 4 sheets only. Token counts are as written on those sheets.",
+    "grounding": {
+      "kind": "moves",
+      "angle": "roster-construction",
+      "title": "Season 4 roster construction",
+      "season": "s4",
+      "event_ids": [
+        "sheets:s4"
+      ],
+      "league_revision": null,
+      "sample_size": "Posted Pre-Season 4 sheets only. Token counts are as written on those sheets.",
+      "unknown": [
+        "Unposted terms and unlogged Season 4 games are not known."
+      ],
+      "teams": [
+        {
+          "team": "Team EJ",
+          "used": 10,
+          "cap": 13,
+          "roster_size": 5
+        },
+        {
+          "team": "Team Vee",
+          "used": 11,
+          "cap": 12,
+          "roster_size": 6
+        },
+        {
+          "team": "Team Tone",
+          "used": 10,
+          "cap": 13,
+          "roster_size": 7
+        },
+        {
+          "team": "Team Tre",
+          "used": 5,
+          "cap": 12,
+          "roster_size": 5
+        },
+        {
+          "team": "Team Mace",
+          "used": 10,
+          "cap": 12,
+          "roster_size": 6
+        },
+        {
+          "team": "Team Ahmad",
+          "used": 6,
+          "cap": 12,
+          "roster_size": 5
+        },
+        {
+          "team": "Team Cut",
+          "used": 12,
+          "cap": 12,
+          "roster_size": 6
+        },
+        {
+          "team": "Team Algorithm",
+          "used": 9,
+          "cap": 13,
+          "roster_size": 6
+        }
+      ],
+      "roster_rule": "4 to 6 players besides the captain.",
+      "related_players": [
+        "omgimsobricked",
+        "IvFlight",
+        "StayPaidTwan",
+        "MellyDinero",
+        "IICertifiedII",
+        "Black00woTTV",
+        "HimSnacksTTV",
+        "EXGKILLA",
+        "Sam_iwnl1",
+        "DreLimitz-",
+        "ImBugzBunnyy",
+        "Rayskii914",
+        "Philly(SF)",
+        "Backdoor__K3",
+        "Julian Stephens Jr",
+        "hunchochan",
+        "EmanDaGawd2140",
+        "X-iEatBots-X",
+        "Slummyy20",
+        "BLACKMIGO141",
+        "IIHARRYII",
+        "E_vO94",
+        "B_W1llz22",
+        "GGucci187",
+        "Yvng_co1725",
+        "shuHEEM",
+        "ZiggyAlk",
+        "Symmph",
+        "jolo117",
+        "bruisercarter",
+        "Mohskee420",
+        "Steezonaut",
+        "CashoutAC",
+        "IHoop4Kobe_hb",
+        "rkwilli35_",
+        "VenmoNote",
+        "B Evans 4",
+        "JohnnyNoHands"
+      ],
+      "related_teams": [
+        "Team EJ",
+        "Team Vee",
+        "Team Tone",
+        "Team Tre",
+        "Team Mace",
+        "Team Ahmad",
+        "Team Cut",
+        "Team Algorithm"
+      ],
+      "token_total_used": 73,
+      "token_total_cap": 99,
+      "hash": "b2eb0b9e9ba9cea8d43c630ddc4e7b6e31b9c470"
+    },
+    "fact_hash": "b2eb0b9e9ba9cea8d43c630ddc4e7b6e31b9c470",
+    "status": "review",
+    "auto_generated": true
+  },
+  {
+    "article_id": "e0b736d7-7777-4b19-b8de-4d378d41dce1",
+    "slug": "ed-s4-dax-bramble-most-to-prove-a006fbd59a",
+    "journalist_id": "dax-bramble",
+    "season": "s4",
+    "desk": "hater",
+    "headline": "Season 4 has zero games. These names still have something to answer.",
+    "dek": "Opinion from posted contracts and Season 3 awards. Season 4 has 0 games.",
+    "body": "Season 3 MVP and Finals MVP on the champion, Team Algorithm. On the Season 4 Algorithm sheet. Season 3 completed. Season 4 games logged: 0.\n\nBack-to-back MVP on a max deal. Traded from Team Vee to Team EJ on Dec 17 for IICertifiedII, Black00woTTV, and HimSnacksTTV. No Season 4 games logged for IvFlight on Team EJ.\n\nSigned by Team EJ for 2 years on Dec 17 after leaving Team Vee. The Vee release is not in the transaction log. Season 4 games logged: 0.\n\nSigned by Team Cut on Dec 17 to 2 years plus a player option after a Vee deal ended. Cut already listed two other player options on that sheet. Season 4 games logged: 0.\n\nThose are the ledger items. What they mean on the floor is still unplayed: JohnnyNoHands, IvFlight, StayPaidTwan, CashoutAC.\n\nThat is the sheet. The basketball argument starts there, not in guesswork.\n\nOpinion angle. Supporting facts are posted contracts and Season 3 awards. Season 4 has 0 games.",
+    "paragraphs": [
+      {
+        "kind": "fact",
+        "text": "Season 3 MVP and Finals MVP on the champion, Team Algorithm. On the Season 4 Algorithm sheet. Season 3 completed. Season 4 games logged: 0."
+      },
+      {
+        "kind": "fact",
+        "text": "Back-to-back MVP on a max deal. Traded from Team Vee to Team EJ on Dec 17 for IICertifiedII, Black00woTTV, and HimSnacksTTV. No Season 4 games logged for IvFlight on Team EJ."
+      },
+      {
+        "kind": "fact",
+        "text": "Signed by Team EJ for 2 years on Dec 17 after leaving Team Vee. The Vee release is not in the transaction log. Season 4 games logged: 0."
+      },
+      {
+        "kind": "fact",
+        "text": "Signed by Team Cut on Dec 17 to 2 years plus a player option after a Vee deal ended. Cut already listed two other player options on that sheet. Season 4 games logged: 0."
+      },
+      {
+        "kind": "opinion",
+        "text": "Those are the ledger items. What they mean on the floor is still unplayed: JohnnyNoHands, IvFlight, StayPaidTwan, CashoutAC."
+      },
+      {
+        "kind": "opinion",
+        "text": "That is the sheet. The basketball argument starts there, not in guesswork."
+      },
+      {
+        "kind": "fact",
+        "text": "Opinion angle. Supporting facts are posted contracts and Season 3 awards. Season 4 has 0 games."
+      }
+    ],
+    "related_players": [
+      "JohnnyNoHands",
+      "IvFlight",
+      "StayPaidTwan",
+      "CashoutAC"
+    ],
+    "related_teams": [
+      "Team Algorithm",
+      "Team EJ",
+      "Team Cut",
+      "Team Vee"
+    ],
+    "related_games": [],
+    "source_event_ids": [
+      "angle:most-to-prove"
+    ],
+    "league_revision": null,
+    "sample_size_note": "Opinion angle. Supporting facts are posted contracts and Season 3 awards. Season 4 has 0 games.",
+    "grounding": {
+      "kind": "transaction",
+      "angle": "most-to-prove",
+      "title": "Players with the most to prove",
+      "season": "s4",
+      "event_ids": [
+        "angle:most-to-prove"
+      ],
+      "league_revision": null,
+      "sample_size": "Opinion angle. Supporting facts are posted contracts and Season 3 awards. Season 4 has 0 games.",
+      "unknown": [
+        "Motivations, injuries, and predicted production are not known."
+      ],
+      "players": [
+        {
+          "gamertag": "JohnnyNoHands",
+          "facts": "Season 3 MVP and Finals MVP on the champion, Team Algorithm. On the Season 4 Algorithm sheet.",
+          "sample": "Season 3 completed. Season 4 games logged: 0."
+        },
+        {
+          "gamertag": "IvFlight",
+          "facts": "Back-to-back MVP on a max deal. Traded from Team Vee to Team EJ on Dec 17 for IICertifiedII, Black00woTTV, and HimSnacksTTV.",
+          "sample": "No Season 4 games logged for IvFlight on Team EJ."
+        },
+        {
+          "gamertag": "StayPaidTwan",
+          "facts": "Signed by Team EJ for 2 years on Dec 17 after leaving Team Vee. The Vee release is not in the transaction log.",
+          "sample": "Season 4 games logged: 0."
+        },
+        {
+          "gamertag": "CashoutAC",
+          "facts": "Signed by Team Cut on Dec 17 to 2 years plus a player option after a Vee deal ended. Cut already listed two other player options on that sheet.",
+          "sample": "Season 4 games logged: 0."
+        }
+      ],
+      "related_players": [
+        "JohnnyNoHands",
+        "IvFlight",
+        "StayPaidTwan",
+        "CashoutAC"
+      ],
+      "related_teams": [
+        "Team Algorithm",
+        "Team EJ",
+        "Team Cut",
+        "Team Vee"
+      ],
+      "hash": "a006fbd59a99013c8e4dbe8962240ba21edd61b9"
+    },
+    "fact_hash": "a006fbd59a99013c8e4dbe8962240ba21edd61b9",
+    "status": "review",
+    "auto_generated": true
+  },
+  {
+    "article_id": "376a4883-b591-4785-95f0-ddf60b0ed440",
+    "slug": "ed-s4-tess-harlan-algorithm-repeat-3c735f8e5d",
+    "journalist_id": "tess-harlan",
+    "season": "s4",
+    "desk": "reporter",
+    "headline": "Algorithm are the Season 3 champions.",
+    "dek": "JohnnyNoHands won Season 3 MVP and Finals MVP. Season 4 has no logged games.",
+    "body": "Team Algorithm won Season 3. JohnnyNoHands is listed as Season 3 MVP and Finals MVP.\n\nThe Season 4 Algorithm sheet posts 9 of 13 tokens and 6 players.\n\nFrom Season 4, a team lists 4 to 6 players besides the captain.\n\nSeason 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.",
+    "paragraphs": [
+      {
+        "kind": "fact",
+        "text": "Team Algorithm won Season 3. JohnnyNoHands is listed as Season 3 MVP and Finals MVP."
+      },
+      {
+        "kind": "fact",
+        "text": "The Season 4 Algorithm sheet posts 9 of 13 tokens and 6 players."
+      },
+      {
+        "kind": "fact",
+        "text": "From Season 4, a team lists 4 to 6 players besides the captain."
+      },
+      {
+        "kind": "fact",
+        "text": "Season 3 is complete. Season 4 has no logged games, so repeat odds are not calculated."
+      }
+    ],
+    "related_players": [
+      "rkwilli35_",
+      "VenmoNote",
+      "B Evans 4",
+      "JohnnyNoHands",
+      "JohnnyNoHands"
+    ],
+    "related_teams": [
+      "Team Algorithm"
+    ],
+    "related_games": [],
+    "source_event_ids": [
+      "season:s3-champion",
+      "sheet:s4-algorithm"
+    ],
+    "league_revision": null,
+    "sample_size_note": "Season 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.",
+    "grounding": {
+      "kind": "championship",
+      "angle": "algorithm-repeat",
+      "title": "Algorithm's Season 4 repeat bid",
+      "season": "s4",
+      "event_ids": [
+        "season:s3-champion",
+        "sheet:s4-algorithm"
+      ],
+      "league_revision": null,
+      "sample_size": "Season 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.",
+      "unknown": [
+        "Unposted terms and unlogged Season 4 games are not known."
+      ],
+      "champion": "Team Algorithm",
+      "champion_season": "s3",
+      "season4_cap": 13,
+      "season4_used": 9,
+      "season4_roster_size": 6,
+      "roster_rule": "From Season 4, a team lists 4 to 6 players besides the captain.",
+      "roster": [
+        {
+          "display": "rk",
+          "gamertag": "rkwilli35_",
+          "terms": "3 yrs (2 left)",
+          "years_left": "2 yrs"
+        },
+        {
+          "display": "Whitty",
+          "gamertag": "VenmoNote",
+          "terms": "2 yrs \u00b7 guaranteed starter (1 left)",
+          "years_left": "1 yr"
+        },
+        {
+          "display": "Casper",
+          "gamertag": "B Evans 4",
+          "terms": "2 yrs (re-signed)",
+          "years_left": "2 yrs"
+        },
+        {
+          "display": "deathreaux",
+          "gamertag": "JohnnyNoHands",
+          "terms": "3 yrs (2 left)",
+          "years_left": "2 yrs"
+        },
+        {
+          "display": "Bljr4",
+          "gamertag": null,
+          "terms": "1 yr + team option (exercised)",
+          "years_left": "1 yr"
+        },
+        {
+          "display": "Freak_unapologetically",
+          "gamertag": null,
+          "terms": "1 yr \u00b7 signed Dec 17",
+          "years_left": "1 yr"
+        }
+      ],
+      "sheet_note": "Pre-Season 4 sheet, posted by SLIMEMAL80 as Team Mal, Dec 17 \u00b7 12:05 PM (edited). Says 9 tokens used, 4 left, 0 roster spots.",
+      "mvp": "JohnnyNoHands",
+      "mvp_awards": [
+        "Season 3 MVP",
+        "Season 3 Finals MVP"
+      ],
+      "related_players": [
+        "rkwilli35_",
+        "VenmoNote",
+        "B Evans 4",
+        "JohnnyNoHands",
+        "JohnnyNoHands"
+      ],
+      "related_teams": [
+        "Team Algorithm"
+      ],
+      "hash": "3c735f8e5dfc0d69ca747b3aebf7499d54883893"
+    },
+    "fact_hash": "3c735f8e5dfc0d69ca747b3aebf7499d54883893",
+    "status": "review",
+    "auto_generated": true
+  },
+  {
+    "article_id": "834751cd-6811-42ee-ae3b-197ade6803ab",
+    "slug": "ed-s4-dax-bramble-ivflight-trade-e28e4e5946",
+    "journalist_id": "dax-bramble",
+    "season": "s4",
+    "desk": "hater",
+    "headline": "Vee sent the back-to-back MVP to EJ. The log is the log.",
+    "dek": "EJ sends IICertifiedII (Joker), Black00woTTV and HimSnacksTTV (Snacks) to Team Vee for IvFlight (Flight). Shown in both teams' Pre-Season 4 updates (EJ 11:49 AM, Vee 11:53 AM).",
+    "body": "On Dec 17, Team EJ logged a Trade involving IvFlight, IICertifiedII, Black00woTTV, HimSnacksTTV.\n\nEJ sends IICertifiedII (Joker), Black00woTTV and HimSnacksTTV (Snacks) to Team Vee for IvFlight (Flight). Shown in both teams' Pre-Season 4 updates (EJ 11:49 AM, Vee 11:53 AM).\n\n4 yrs max (2 left) on Team EJ after the trade. Season 3 sheet listed a max deal and back-to-back MVP.\n\nThat is the sheet. The basketball argument starts there, not in guesswork.\n\nOne posted trade on Dec 17. No Season 4 box scores exist for the players involved.",
+    "paragraphs": [
+      {
+        "kind": "fact",
+        "text": "On Dec 17, Team EJ logged a Trade involving IvFlight, IICertifiedII, Black00woTTV, HimSnacksTTV."
+      },
+      {
+        "kind": "fact",
+        "text": "EJ sends IICertifiedII (Joker), Black00woTTV and HimSnacksTTV (Snacks) to Team Vee for IvFlight (Flight). Shown in both teams' Pre-Season 4 updates (EJ 11:49 AM, Vee 11:53 AM)."
+      },
+      {
+        "kind": "fact",
+        "text": "4 yrs max (2 left) on Team EJ after the trade. Season 3 sheet listed a max deal and back-to-back MVP."
+      },
+      {
+        "kind": "opinion",
+        "text": "That is the sheet. The basketball argument starts there, not in guesswork."
+      },
+      {
+        "kind": "fact",
+        "text": "One posted trade on Dec 17. No Season 4 box scores exist for the players involved."
+      }
+    ],
+    "related_players": [
+      "IvFlight",
+      "IICertifiedII",
+      "Black00woTTV",
+      "HimSnacksTTV"
+    ],
+    "related_teams": [
+      "Team EJ",
+      "Team Vee"
+    ],
+    "related_games": [],
+    "source_event_ids": [
+      "move:Dec 17:IvFlight"
+    ],
+    "league_revision": null,
+    "sample_size_note": "One posted trade on Dec 17. No Season 4 box scores exist for the players involved.",
+    "grounding": {
+      "kind": "moves",
+      "angle": "ivflight-trade",
+      "title": "The IvFlight trade",
+      "season": "s4",
+      "event_ids": [
+        "move:Dec 17:IvFlight"
+      ],
+      "league_revision": null,
+      "sample_size": "One posted trade on Dec 17. No Season 4 box scores exist for the players involved.",
+      "unknown": [
+        "Unposted terms and unlogged Season 4 games are not known."
+      ],
+      "move": {
+        "date": "Dec 17",
+        "team": "Team EJ",
+        "type": "Trade",
+        "who": [
+          "IvFlight",
+          "IICertifiedII",
+          "Black00woTTV",
+          "HimSnacksTTV"
+        ],
+        "note": "EJ sends IICertifiedII (Joker), Black00woTTV and HimSnacksTTV (Snacks) to Team Vee for IvFlight (Flight). Shown in both teams' Pre-Season 4 updates (EJ 11:49 AM, Vee 11:53 AM)."
+      },
+      "ivflight_terms": "4 yrs max (2 left) on Team EJ after the trade. Season 3 sheet listed a max deal and back-to-back MVP.",
+      "outgoing_from_ej": [
+        "IICertifiedII",
+        "Black00woTTV",
+        "HimSnacksTTV"
+      ],
+      "incoming_to_ej": [
+        "IvFlight"
+      ],
+      "related_players": [
+        "IvFlight",
+        "IICertifiedII",
+        "Black00woTTV",
+        "HimSnacksTTV"
+      ],
+      "related_teams": [
+        "Team EJ",
+        "Team Vee"
+      ],
+      "hash": "e28e4e59465371308d9f0648abfa394c79daecaf"
+    },
+    "fact_hash": "e28e4e59465371308d9f0648abfa394c79daecaf",
+    "status": "review",
+    "auto_generated": true
+  }
+]

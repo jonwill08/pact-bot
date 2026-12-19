@@ -154,3 +154,25 @@ def swap_images_for_note(messages: list) -> bool:
         if isinstance(m.get("content"), list):
             hit = swap(m["content"]) or hit
     return hit
+
+
+async def complete_text(http: httpx.AsyncClient, cfg: AIConfig, system: str, user: str, max_tokens: int = 1800) -> str:
+    """One non-tool Messages call. Empty string when the provider is off or the body has no text."""
+    if not cfg.enabled:
+        return ""
+    body = {
+        "model": cfg.model,
+        "max_tokens": max_tokens,
+        "system": system,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": user}]}],
+    }
+    r = await post_with_retry(http, cfg, body)
+    if r.status_code >= 400:
+        log.warning("%s editorial complete failed: %s", cfg.name, r.status_code)
+        return ""
+    data = r.json()
+    parts = []
+    for block in data.get("content") or []:
+        if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
+            parts.append(block["text"])
+    return "\n".join(parts).strip()

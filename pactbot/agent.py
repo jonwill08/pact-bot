@@ -1054,6 +1054,27 @@ class Agent:
         finally:
             self._claimed.discard(mid)
 
+    async def _editorial_after(self, change: dict, done: ApplyResult) -> None:
+        """Queue review drafts after a confirmed save. Auto-publish stays off. Failures are only logged."""
+        try:
+            from .editorial import maybe_after_event
+            kind = change.get("kind")
+            if kind == "moves" and done.committed:
+                await maybe_after_event("moves", {
+                    "season": f"s{self._recording()}",
+                    "moves": (change.get("args") or {}).get("moves") or [],
+                    "pid": (change.get("args") or {}).get("pid"),
+                }, self.league.raw)
+            elif kind in ("add_game", "add_games") and done.committed:
+                games = done.games or ([done.game] if done.game else [])
+                for game in games:
+                    await maybe_after_event("game", {
+                        "season": f"s{self._recording()}",
+                        "game": game,
+                    }, self.league.raw)
+        except Exception:
+            log.exception("editorial hook failed")
+
     async def _streak_alert(self, channel, done: ApplyResult) -> None:
         """One extra message when a notable streak moves. Failures are only logged."""
         try:
@@ -1116,6 +1137,7 @@ class Agent:
                 return
             if change["kind"] == "moves":
                 await self._edit_or_send(channel, mid, done.message)
+                await self._editorial_after(change, done)
                 await self._checkmark_sources(change.get("sources", []))
                 return
             if change["kind"] == "add_games":
@@ -1130,6 +1152,7 @@ class Agent:
                 await channel.send(published_message(done.message, recap_line, note), allowed_mentions=none)
             if change["kind"] in ("add_game", "add_games"):
                 await self._streak_alert(channel, done)
+            await self._editorial_after(change, done)
             await self._checkmark_sources(change.get("sources", []))
         except Exception as e:
             log.exception("published, but the follow-up failed")
