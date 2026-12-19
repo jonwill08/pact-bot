@@ -1082,6 +1082,40 @@ class Agent:
         except Exception:
             log.exception("streak alert failed")
 
+    async def _graphic_file(self, change: dict, done: ApplyResult):
+        """Render an announcement image when GRAPHICS_ANNOUNCE=1. Failures return None."""
+        try:
+            from .graphics.announce import announce_enabled, is_backfill
+            if not announce_enabled() or not done.committed or is_backfill(change):
+                return None
+            from .graphics_post import game_key, logged_games, maybe_file, payload_for_game, payload_for_move, season_of, tx_key
+            season = season_of(self)
+            kind = change.get("kind")
+            if kind in ("add_game", "add_games"):
+                game = done.game or ((done.games or [None])[-1])
+                if not game: return None
+                return await maybe_file(self, change, done, payload_for_game(game, season, logged_games(self, season) + len([g for g in done.games if not g.get("playoff")])), game_key(season, game))
+            if kind == "moves":
+                event = done.editorial_event or {}
+                moves = event.get("moves") or []
+                if not moves: return None
+                move = moves[0]
+                season = str(event.get("season") or season).removeprefix("s")
+                return await maybe_file(self, change, done, payload_for_move(move, season), tx_key(move))
+        except Exception:
+            log.exception("graphic preparation failed; preserving text")
+        return None
+
+    async def _graphic_followup(self, channel, change: dict, done: ApplyResult) -> None:
+        try:
+            graphic = await self._graphic_file(change, done)
+            if not graphic:
+                return
+            caption = (done.message or "Published.").split("\n")[0][:200]
+            await channel.send(caption, file=graphic, allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            log.exception("graphic follow-up failed")
+
     async def _decide(self, mid: int, emoji: str, user, channel) -> None:
         none = discord.AllowedMentions.none()
         change = self.pending.get(mid)
@@ -1134,6 +1168,7 @@ class Agent:
                 return
             if change["kind"] == "moves":
                 await self._edit_or_send(channel, mid, done.message)
+                await self._graphic_followup(channel, change, done)
                 asyncio.create_task(self._editorial_after(change, done))
                 await self._checkmark_sources(change.get("sources", []))
                 return
@@ -1142,11 +1177,20 @@ class Agent:
                 note = batch_notes(self.league.raw or {}, done.games)
                 dropped = list(change.get("dropped") or []) + list(done.skipped)
                 await self._edit_or_send(channel, mid, summary_text(done.games, note, user.name, dropped))
+                await self._graphic_followup(channel, change, done)
             else:
                 from .reach import publish_note, published_message
                 note = publish_note(self.league.raw or {}, done.game) if change["kind"] == "add_game" and done.game else ""
                 recap_line = done.recap if change["kind"] == "add_game" else ""
-                await channel.send(published_message(done.message, recap_line, note), allowed_mentions=none)
+                text = published_message(done.message, recap_line, note)
+                graphic = await self._graphic_file(change, done)
+                if graphic:
+                    try:
+                        await channel.send(text, file=graphic, allowed_mentions=none)
+                    except discord.HTTPException:
+                        await channel.send(text, allowed_mentions=none)
+                else:
+                    await channel.send(text, allowed_mentions=none)
             if change["kind"] in ("add_game", "add_games"):
                 await self._streak_alert(channel, done)
             asyncio.create_task(self._editorial_after(change, done))
