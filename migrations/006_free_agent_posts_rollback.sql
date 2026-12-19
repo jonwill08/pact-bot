@@ -1,5 +1,6 @@
 BEGIN;
 DROP FUNCTION IF EXISTS public.save_player_post(text, text[], text, text);
+DROP FUNCTION IF EXISTS public.visible_player_posts();
 DROP FUNCTION IF EXISTS public.player_posts();
 DROP FUNCTION IF EXISTS public.save_free_agent_post(text, text[], text, text);
 DROP FUNCTION IF EXISTS public.free_agent_posts();
