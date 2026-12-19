@@ -62,6 +62,36 @@ def test_refuses_non_local_database():
         require_local_database("postgresql://example.supabase.co/postgres")
 
 
+def test_production_import_stays_closed_without_owner_open(monkeypatch):
+    prod = "postgresql://owner@db.feysahzjwqfyeaqbvojo.supabase.co:5432/postgres"
+    monkeypatch.delenv("PACT_ALLOW_PRODUCTION_IMPORT", raising=False)
+    with pytest.raises(ImportError_, match="non-local"):
+        require_local_database(prod)
+    with pytest.raises(ImportError_, match="non-local"):
+        require_local_database(prod, allow_production_import=True)
+    monkeypatch.setenv("PACT_ALLOW_PRODUCTION_IMPORT", "1")
+    with pytest.raises(ImportError_, match="non-local"):
+        require_local_database(prod)
+    with pytest.raises(ImportError_, match="non-local"):
+        require_local_database(
+            "postgresql://owner@db.example.supabase.co:5432/postgres",
+            allow_production_import=True,
+        )
+    require_local_database(prod, allow_production_import=True)
+
+
+def test_production_import_refuses_reapplying_migrations(monkeypatch):
+    monkeypatch.setenv("PACT_ALLOW_PRODUCTION_IMPORT", "1")
+    with pytest.raises(ImportError_, match="must not re-apply migrations"):
+        run_import(
+            SOURCE,
+            SYNTHETIC_REV,
+            "postgresql://owner@db.feysahzjwqfyeaqbvojo.supabase.co:5432/postgres",
+            apply=True,
+            allow_production_import=True,
+        )
+
+
 def test_import_twice_does_not_replay_historical_moves():
     with LocalPostgres() as pg:
         first = run_import(SOURCE, SYNTHETIC_REV, pg.uri, apply=True)

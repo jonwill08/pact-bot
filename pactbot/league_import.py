@@ -38,6 +38,8 @@ PINNED_SOURCE_REPO = "jonwill08/pact-stats"
 SEASON = "s4"
 IMPORT_CASE = "import-pin-s4"
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
+# Direct database host for production project pact-elite. Pooler hosts stay refused.
+PRODUCTION_IMPORT_HOSTS = {"db.feysahzjwqfyeaqbvojo.supabase.co"}
 SOURCE_FILES = (
     "league_moves.json",
     "knowledge/aliases.json",
@@ -68,16 +70,28 @@ class ImportError_(Exception):
     pass
 
 
-def require_local_database(url: str) -> None:
+def production_import_opened() -> bool:
+    return (os.environ.get("PACT_ALLOW_PRODUCTION_IMPORT") or "").strip() == "1"
+
+
+def require_local_database(url: str, *, allow_production_import: bool = False) -> None:
     if not url:
         raise ImportError_("database URL is required")
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    if host not in LOCAL_HOSTS:
-        raise ImportError_("refusing a non-local database")
     configured = os.environ.get("PACT_DATABASE_URL") or ""
-    if configured and url.strip() == configured.strip():
-        raise ImportError_("refusing the configured production database URL")
+    if host in LOCAL_HOSTS:
+        if configured and url.strip() == configured.strip():
+            raise ImportError_("refusing the configured production database URL")
+        return
+    # Accidental production use stays refused until the owner opens this path
+    # with both the CLI flag and PACT_ALLOW_PRODUCTION_IMPORT=1.
+    if not allow_production_import or not production_import_opened():
+        raise ImportError_("refusing a non-local database")
+    if host not in PRODUCTION_IMPORT_HOSTS:
+        raise ImportError_("refusing a non-local database")
+    # League schema lives on the same project as bot state, so the configured
+    # production URL is allowed only after that owner-opened path.
 
 
 def file_sha256(path: Path) -> str:
@@ -485,8 +499,8 @@ def comparison_view(facts_or_snapshot: dict) -> dict:
     }
 
 
-def _connect(url: str):
-    require_local_database(url)
+def _connect(url: str, *, allow_production_import: bool = False):
+    require_local_database(url, allow_production_import=allow_production_import)
     return psycopg.connect(url, autocommit=False)
 
 
@@ -672,9 +686,17 @@ def counts(conn) -> dict:
     }
 
 
-def run_import(source_dir: Path, source_rev: str, database_url: str, apply: bool = False) -> dict:
+def run_import(
+    source_dir: Path,
+    source_rev: str,
+    database_url: str,
+    apply: bool = False,
+    allow_production_import: bool = False,
+) -> dict:
+    if allow_production_import and apply:
+        raise ImportError_("production import must not re-apply migrations")
     facts = build_facts(source_dir, source_rev)
-    with _connect(database_url) as conn:
+    with _connect(database_url, allow_production_import=allow_production_import) as conn:
         if apply:
             apply_migrations(conn)
         result = import_facts(conn, facts)
@@ -703,14 +725,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--database-url", required=True)
     parser.add_argument("--apply-migrations", action="store_true")
     parser.add_argument("--twice", action="store_true")
+    parser.add_argument("--allow-production-import", action="store_true")
     parser.add_argument("--report", default="")
     args = parser.parse_args(argv)
     try:
-        require_local_database(args.database_url)
-        first = run_import(Path(args.source_dir), args.source_rev, args.database_url, apply=args.apply_migrations)
+        require_local_database(
+            args.database_url, allow_production_import=args.allow_production_import
+        )
+        first = run_import(
+            Path(args.source_dir),
+            args.source_rev,
+            args.database_url,
+            apply=args.apply_migrations,
+            allow_production_import=args.allow_production_import,
+        )
         second = None
         if args.twice:
-            second = run_import(Path(args.source_dir), args.source_rev, args.database_url, apply=False)
+            second = run_import(
+                Path(args.source_dir),
+                args.source_rev,
+                args.database_url,
+                apply=False,
+                allow_production_import=args.allow_production_import,
+            )
         report = {
             "source_rev": args.source_rev,
             "first": {k: first[k] for k in ("result", "counts", "snapshot_revision", "comparison", "hashes")},
