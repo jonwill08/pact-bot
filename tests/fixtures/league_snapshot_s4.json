@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "season": "s4",
+  "revision": 42,
+  "updated_at": "2026-12-18T22:00:00Z",
+  "teams": [
+    {
+      "id": "t1",
+      "name": "Demo",
+      "cap": 12,
+      "used": 2,
+      "captain_player_id": "p1",
+      "captain_gamertag": "DemoGuard"
+    }
+  ],
+  "contracts": [
+    {
+      "player_id": "p1",
+      "gamertag": "DemoGuard",
+      "display_name": "Demo Guard",
+      "team_id": "t1",
+      "years_left": 2,
+      "status": "active",
+      "option": "player",
+      "no_trade": false,
+      "guaranteed_starter": true,
+      "reserve": false,
+      "roster_status": "roster",
+      "bench_status": null,
+      "prior_team_id": "t0",
+      "availability": "signed",
+      "unresolved": ["pending_option_ruling"]
+    }
+  ],
+  "free_agents": [
+    {
+      "player_id": "p2",
+      "gamertag": "DemoWing",
+      "display_name": null,
+      "availability": "available",
+      "prior_team_id": null,
+      "unresolved": []
+    }
+  ],
+  "transactions": [
+    {
+      "id": "tx42",
+      "kind": "sign",
+      "player_id": "p1",
+      "team_id": "t1",
+      "date": "2026-12-18",
+      "display_date": "Dec 18",
+      "display": "Demo signs DemoGuard",
+      "note": null,
+      "unresolved": []
+    }
+  ]
+}
