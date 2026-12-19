@@ -101,7 +101,7 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
                 lines.append(f"`{i}.` **{t['team']}** {t['w']}–{t['l']} · {diff:+.1f}")
             else:
                 lines.append(f"• **{t['team']}** 0–0")
-        e = discord.Embed(title=f"{league.name} · Season {s} standings", description="\n".join(lines) or "No teams yet.", color=ORANGE, url=site or None)
+        e = discord.Embed(title=f"{league.name} · Season {s} standings", description="\n".join(lines) or "No standings yet. Games are logged when two teams play; there is no published slate.", color=ORANGE, url=site or None)
         if champ := league.season(s).get("champion"):
             e.set_footer(text=f"🏆 Champions: {champ}")
         await inter.response.send_message(embed=e)
@@ -150,6 +150,8 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
             s = league.seasons()[-2]
             aw = league.season(s).get("awards", [])
         e = discord.Embed(title=f"Season {s} awards", color=ORANGE, url=site or None)
+        if not aw:
+            e.description = "No posted awards for this season yet."
         for a in aw:
             e.add_field(name=a["award"], value=a.get("team") or ", ".join(a["players"]), inline=False)
         await inter.response.send_message(embed=e)
