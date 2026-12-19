@@ -16,7 +16,7 @@ from pactbot import channels, find_missing as fm  # noqa: E402
 ET = ZoneInfo("America/New_York")
 NOW = dt.datetime(2026, 12, 16, 21, 0, tzinfo=ET)
 UTC = dt.timezone.utc
-RAW = json.loads((Path(__file__).resolve().parent.parent / "data" / "league.json").read_text())
+RAW = json.loads((Path(__file__).resolve().parent / "fixtures" / "league.json").read_text())
 
 
 def user(name, uid, display=None):
