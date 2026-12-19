@@ -1145,6 +1145,9 @@ class Agent:
         name = re.sub(r"\[.*?\]", "", name or "")  # drop "[gamertag unknown]" / "[tag]" labels
         key = norm(name.strip().lstrip("@"))
         people = [u for u in msg.mentions if u != self.client.user]
+        # Explicit self-links refer to the actual message author.
+        if key in ("me", "myself"):
+            return msg.author
         for u in people:
             if not key or key in [norm(x) for x in names_of(u)]:
                 return u
@@ -1152,6 +1155,8 @@ class Agent:
             return people[0]
         if not key:
             return None
+        if key in [norm(x) for x in names_of(msg.author)]:
+            return msg.author
         try:
             async for m in msg.channel.history(limit=300):
                 if key in [norm(x) for x in names_of(m.author)]:

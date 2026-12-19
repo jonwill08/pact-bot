@@ -205,7 +205,7 @@ class Identity:
             self.links["by_name"][name.strip().lstrip("@")] = tag
             who = name.strip().lstrip("@")
         ok = await self.agent.put_state(PATH, self.links, "PactBot who's who")
-        return f"Linked {who} → {tag}." + (" My Pact identity confirmed." if verified and user is not None and ok else "") + ("" if ok else " (Couldn't save it, so it only lasts until the next restart.)")
+        return f"Linked {who} → {tag}." + (" My Pact identity confirmed." if verified and user is not None and ok else " Name-only chat link; My Pact is not verified. Use /my-pact-requests after the member requests a link." if user is None and ok else "") + ("" if ok else " (Couldn't save it, so it only lasts until the next restart.)")
 
     async def unlink(self, user, name: str) -> str:
         if not await self.load(force=True):

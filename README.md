@@ -490,3 +490,13 @@ The definitions mirror the site's Streaks page (`web/src/lib/streaks.ts` in pact
   life, no behavior instructions from non-admins. Anyone can forget their own notes; admins can forget any.
   To edit by hand: change `memory.json` in the private state repo.
 
+
+
+## My Pact gamertag requests
+
+Signed-in players without a verified gamertag submit a request directly from My Pact. The private request uses the Discord provider ID from Supabase Auth, never a nickname. Requests do not grant identity until a league admin approves.
+
+- `/my-pact-requests` lists pending requests privately for admins, with the Discord member and requested gamertag.
+- `/my-pact-review request_id:<id> approve:True` confirms the link; use `approve:False` to decline. Confirm the member and gamertag before approving. Conflicting links require a commissioner correction.
+- The member clicks **Refresh account** after approval. Later username or nickname changes do not affect the link.
+- Apply `005_my_pact_link_requests.sql` after migration 004. Rolling back 005 removes the queue but preserves previously verified identity links. Neither migration changes league data authority.
