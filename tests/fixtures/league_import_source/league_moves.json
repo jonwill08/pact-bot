@@ -1,0 +1,154 @@
+{
+ "TX": [
+  {
+   "d": "Dec 17 \u00b7 1:00 PM",
+   "team": "Team Demo",
+   "type": "Signed",
+   "who": [
+    "DemoGuard"
+   ],
+   "note": "Demo signs DemoGuard. Sheet already shows the deal."
+  },
+  {
+   "d": "Dec 17 \u00b7 1:10 PM",
+   "team": "Team Champ",
+   "type": "Option",
+   "who": [
+    "OptionYear"
+   ],
+   "note": "Champ picked up the team option."
+  }
+ ],
+ "CAPT3": {
+  "Team Demo": "DemoCap",
+  "Team Champ": "ChampCap",
+  "Team Two": "CapTwo",
+  "Team Three": "CapThree",
+  "Team Four": "CapFour",
+  "Team Five": "CapFive",
+  "Team Six": "CapSix",
+  "Team Seven": "CapSeven"
+ },
+ "CONTRACTS3": [],
+ "CONTRACTS4": [
+  {
+   "team": "Team Demo",
+   "used": 2,
+   "cap": 12,
+   "note": "posted",
+   "fix": "Demo sheet warning stays.",
+   "rows": [
+    [
+     "DemoGuard",
+     "DemoGuard",
+     "2 yrs",
+     "2 yrs",
+     "ok",
+     ""
+    ],
+    [
+     "Nick",
+     null,
+     "1 yr",
+     "1 yr",
+     "warn",
+     "No box scores under this name."
+    ],
+    [
+     "Mystery",
+     null,
+     "1 yr",
+     "1 yr",
+     "warn",
+     "New to the league: no box scores under this name."
+    ],
+    [
+     "Returner",
+     "Returner",
+     "1 yr",
+     "1 yr",
+     "ok",
+     "Signed back out of free agency after his Season 3 deal ended."
+    ]
+   ]
+  },
+  {
+   "team": "Team Champ",
+   "used": 1,
+   "cap": 12,
+   "note": "posted",
+   "fix": "",
+   "rows": [
+    [
+     "OptionYear",
+     "OptionYear",
+     "1 yr + team option (exercised)",
+     "1 yr",
+     "ok",
+     "Team option picked up."
+    ]
+   ]
+  },
+  {
+   "team": "Team Two",
+   "used": 0,
+   "cap": 12,
+   "note": "",
+   "fix": "",
+   "rows": []
+  },
+  {
+   "team": "Team Three",
+   "used": 0,
+   "cap": 12,
+   "note": "",
+   "fix": "",
+   "rows": []
+  },
+  {
+   "team": "Team Four",
+   "used": 0,
+   "cap": 12,
+   "note": "",
+   "fix": "",
+   "rows": []
+  },
+  {
+   "team": "Team Five",
+   "used": 0,
+   "cap": 12,
+   "note": "",
+   "fix": "",
+   "rows": []
+  },
+  {
+   "team": "Team Six",
+   "used": 0,
+   "cap": 12,
+   "note": "",
+   "fix": "",
+   "rows": []
+  },
+  {
+   "team": "Team Seven",
+   "used": 0,
+   "cap": 12,
+   "note": "",
+   "fix": "",
+   "rows": []
+  }
+ ],
+ "FREE_AGENTS_NOTE": "synthetic",
+ "FREE_AGENTS": [
+  [
+   "FreeOne",
+   "FreeOne",
+   ""
+  ],
+  [
+   "NoTag",
+   null,
+   "Gamertag needed."
+  ]
+ ]
+}

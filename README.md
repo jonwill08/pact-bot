@@ -332,6 +332,36 @@ python3 -m pytest -q tests
 Rollback of the local schema is `migrations/002_league_schema_rollback.sql`. It leaves
 `001_bot_state.sql` in place.
 
+## League import dry run (local only)
+
+`python3 -m pactbot.league_import` reads one pinned `jonwill08/pact-stats` revision and
+writes current Season 4 sheets into a disposable local database. Sheets already reflect
+historical moves, so the importer records each transaction as already applied and does not
+replay it. A second import of the same pin does not add rows or raise the revision.
+
+The importer refuses any database host other than `127.0.0.1` or `localhost`, and it refuses
+the configured `PACT_DATABASE_URL`. It does not change GitHub league writes.
+
+Unmatched identities stay unverified. Aliases are matched before a rookie check. Award
+eligibility uses every season in the pinned site awards. Caps are 12 plus titles. Roster
+counts exclude the captain and commissioner-confirmed benched players. Existing sheet
+warnings stay on the row. Prior exercised team options and returning expired players stay
+pending for cutcarter.
+
+Rule fixtures for later frontend simulations: `tests/fixtures/league_rule_fixtures.json`.
+
+```bash
+python3 -m pytest -q tests/test_league_import.py
+python3 -m pactbot.league_import \
+  --source-dir /path/to/pact-stats \
+  --source-rev b18f6d9414564bfaf3762cc4b02673e24397fb5d \
+  --database-url postgresql://tester@127.0.0.1:PORT/postgres \
+  --apply-migrations --twice
+```
+
+Rollback is to drop the local database, or run `migrations/002_league_schema_rollback.sql`.
+Do not apply this import to production.
+
 ## Recaps and the weekly digest
 
 - When a game is approved, the bot's "Published" message includes a one-line recap

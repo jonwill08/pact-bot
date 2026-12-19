@@ -1,0 +1,136 @@
+{
+  "version": 1,
+  "note": "Synthetic rule fixtures for frontend simulations. Warnings never rewrite a sheet. Pending cases stay pending.",
+  "cases": [
+    {
+      "id": "cap-base-12",
+      "team": {
+        "team": "Team Demo",
+        "captain": "DemoCap",
+        "cap": 12,
+        "used": 2,
+        "contracts": [
+          {"display": "DemoGuard", "gamertag": "DemoGuard", "deal": "2 yrs", "years_left": 2, "status": "active", "note": "", "sheet_status": "ok"}
+        ]
+      },
+      "context": {"titles": {}, "award_names": [], "box_players": ["demoguard"], "aliases": {}},
+      "expect_codes": ["roster_under"]
+    },
+    {
+      "id": "cap-champion-13",
+      "team": {
+        "team": "Team Tone",
+        "captain": "ToneeSpinabenz",
+        "cap": 13,
+        "used": 1,
+        "contracts": [
+          {"display": "DemoWing", "gamertag": "DemoWing", "deal": "1 yr", "years_left": 1, "status": "active", "note": "", "sheet_status": "ok"}
+        ]
+      },
+      "context": {"titles": {"Team Tone": 1}, "award_names": [], "box_players": ["demowing"], "aliases": {}},
+      "expect_codes": ["roster_under"]
+    },
+    {
+      "id": "captain-excluded-and-bench-excluded",
+      "team": {
+        "team": "Team Demo",
+        "captain": "DemoCap",
+        "cap": 12,
+        "used": 4,
+        "contracts": [
+          {"display": "DemoCap", "gamertag": "DemoCap", "deal": "2 yrs", "years_left": 2, "status": "active", "note": "", "sheet_status": "ok"},
+          {"display": "A", "gamertag": "PlayerA", "deal": "1 yr", "years_left": 1, "status": "active", "note": "", "sheet_status": "ok"},
+          {"display": "B", "gamertag": "PlayerB", "deal": "1 yr", "years_left": 1, "status": "active", "note": "", "sheet_status": "ok"},
+          {"display": "C", "gamertag": "PlayerC", "deal": "1 yr", "years_left": 1, "status": "active", "note": "", "sheet_status": "ok"},
+          {"display": "D", "gamertag": "PlayerD", "deal": "1 yr", "years_left": 1, "status": "benched", "bench_status": "commissioner_benched", "note": "", "sheet_status": "ok"}
+        ]
+      },
+      "context": {"titles": {}, "award_names": [], "box_players": ["democap", "playera", "playerb", "playerc", "playerd"], "aliases": {}},
+      "expect_codes": ["roster_under"]
+    },
+    {
+      "id": "alias-before-rookie",
+      "team": {
+        "team": "Team Demo",
+        "captain": "DemoCap",
+        "cap": 12,
+        "used": 1,
+        "contracts": [
+          {"display": "Nick", "gamertag": null, "deal": "1 yr", "years_left": 1, "status": "active", "note": "No box scores under this name.", "sheet_status": "warn"}
+        ]
+      },
+      "context": {"titles": {}, "award_names": [], "box_players": ["knownwing"], "aliases": {"nick": "KnownWing"}},
+      "expect_codes": ["alias_matched", "sheet_warning", "roster_under"]
+    },
+    {
+      "id": "unmatched-stays-unverified",
+      "team": {
+        "team": "Team Demo",
+        "captain": "DemoCap",
+        "cap": 12,
+        "used": 1,
+        "contracts": [
+          {"display": "Mystery", "gamertag": null, "deal": "1 yr", "years_left": 1, "status": "active", "note": "New to the league: no box scores under this name.", "sheet_status": "warn"}
+        ]
+      },
+      "context": {"titles": {}, "award_names": [], "box_players": [], "aliases": {}},
+      "expect_codes": ["unverified_identity", "sheet_warning", "roster_under"]
+    },
+    {
+      "id": "award-from-earlier-season",
+      "team": {
+        "team": "Team Demo",
+        "captain": "DemoCap",
+        "cap": 12,
+        "used": 2,
+        "contracts": [
+          {"display": "OldMvp", "gamertag": "OldMvp", "deal": "2 yrs + player option", "years_left": 2, "option": "player", "status": "active", "note": "", "sheet_status": "ok"}
+        ]
+      },
+      "context": {"titles": {}, "award_names": ["oldmvp"], "box_players": ["oldmvp"], "aliases": {}},
+      "expect_codes": ["roster_under"]
+    },
+    {
+      "id": "player-option-needs-award",
+      "team": {
+        "team": "Team Demo",
+        "captain": "DemoCap",
+        "cap": 12,
+        "used": 1,
+        "contracts": [
+          {"display": "NoAward", "gamertag": "NoAward", "deal": "1 yr + player option", "years_left": 1, "option": "player", "status": "active", "note": "", "sheet_status": "ok"}
+        ]
+      },
+      "context": {"titles": {}, "award_names": [], "box_players": ["noaward"], "aliases": {}},
+      "expect_codes": ["player_option_ineligible", "roster_under"]
+    },
+    {
+      "id": "prior-option-stays-pending",
+      "team": {
+        "team": "Team Demo",
+        "captain": "DemoCap",
+        "cap": 12,
+        "used": 1,
+        "contracts": [
+          {"display": "OptionYear", "gamertag": "OptionYear", "deal": "1 yr + team option (exercised)", "years_left": 1, "option": "team", "status": "active", "note": "Team option picked up.", "sheet_status": "ok"}
+        ]
+      },
+      "context": {"titles": {}, "award_names": [], "box_players": ["optionyear"], "aliases": {}},
+      "expect_codes": ["pending_prior_option", "roster_under"]
+    },
+    {
+      "id": "returning-expired-stays-pending",
+      "team": {
+        "team": "Team Demo",
+        "captain": "DemoCap",
+        "cap": 12,
+        "used": 1,
+        "contracts": [
+          {"display": "Returner", "gamertag": "Returner", "deal": "1 yr · signed Dec 17", "years_left": 1, "status": "active", "note": "Signed back out of free agency after his Season 3 deal ended.", "sheet_status": "ok"}
+        ]
+      },
+      "context": {"titles": {}, "award_names": [], "box_players": ["returner"], "aliases": {}},
+      "expect_codes": ["pending_resign", "roster_under"]
+    }
+  ]
+}
