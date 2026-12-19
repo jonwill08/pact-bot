@@ -29,11 +29,7 @@ TEAM_COLORS: dict[str, dict[str, tuple[int, int, int]]] = {
     "team algorithm": {"primary": (91, 45, 145), "accent": (212, 160, 23), "ink": WHITE},
     "team ahmad": {"primary": (91, 45, 145), "accent": (212, 160, 23), "ink": WHITE},
     "beasley elite": {"primary": (91, 45, 145), "accent": (212, 160, 23), "ink": WHITE},
-    "team ej": {"primary": (0, 32, 72), "accent": (112, 176, 224), "ink": WHITE},
-    "team vee": {"primary": (12, 64, 48), "accent": (80, 200, 140), "ink": WHITE},
-    "team tone": {"primary": (72, 24, 16), "accent": (224, 176, 96), "ink": WHITE},
-    "team tre": {"primary": (16, 48, 88), "accent": (255, 120, 80), "ink": WHITE},
-    "team mace": {"primary": (32, 48, 24), "accent": (160, 200, 80), "ink": WHITE},
+
 }
 
 TEAM_LOGOS = {
@@ -59,18 +55,17 @@ def team_key(name: str) -> str:
 
 
 def team_palette(name: str) -> dict[str, tuple[int, int, int]]:
-    return TEAM_COLORS.get(team_key(name), {"primary": PINK_2, "accent": PINK, "ink": WHITE})
+    return TEAM_COLORS.get(team_key(name), {"primary": NAVY_2, "accent": PINK, "ink": WHITE})
 
 
 def logo_path(name: str | None) -> Path | None:
     if not name:
-        return LOGOS / LEAGUE_MARK
+        return wolf_path()
     file = TEAM_LOGOS.get(team_key(name))
     if file:
         path = LOGOS / file
-        return path if path.is_file() else LOGOS / LEAGUE_MARK
-    league = LOGOS / LEAGUE_MARK
-    return league if league.is_file() else None
+        return path if path.is_file() else None
+    return None
 
 
 def wolf_path() -> Path | None:

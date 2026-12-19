@@ -10,31 +10,11 @@ from .brand import short_team
 # image map is passed as player_images={gamertag: path}, templates ignore it
 # until that feature is explicitly enabled.
 
-def _shot(s) -> tuple[int, int]:
-    bits = str(s or "0/0").split("/")
-    made = int(bits[0] or 0) if bits else 0
-    try:
-        att = int(bits[1]) if len(bits) > 1 and bits[1] != "?" else made
-    except ValueError:
-        att = made
-    return made, att
-
+from ..recap import game_score as recap_score
 
 def game_score(p: dict) -> float:
-    fm, fa = _shot(p.get("fg"))
-    ftm, fta = _shot(p.get("ft"))
-    return (
-        (p.get("pts") or 0)
-        + 0.4 * fm
-        - 0.7 * fa
-        - 0.4 * (fta - ftm)
-        + 0.5 * (p.get("reb") or 0)
-        + (p.get("stl") or 0)
-        + 0.7 * (p.get("ast") or 0)
-        + 0.7 * (p.get("blk") or 0)
-        - (p.get("to") or 0)
-    )
-
+    # Use the same selection/scoring code as the existing recaps.
+    return recap_score({**p, **{k: p.get(k) or 0 for k in ("pts","reb","ast","stl","blk","to")}})
 
 def live_players(side: dict) -> list[dict]:
     return [p for p in (side.get("players") or []) if p.get("note") != "Graded out"]
@@ -136,7 +116,7 @@ def tx_payload(tx: dict, *, season: str) -> dict:
     kind = str(tx.get("type") or "transaction").replace("_", "-")
     who = [w for w in (tx.get("who") or []) if str(w).strip()]
     note = " ".join(p for p in ((tx.get("note") or ""), (tx.get("note2") or "")) if p).strip()
-    deal = deal_from_note(note)
+    deal = ""
     confirmed = deal or ""
     # Only show contract language pulled from the recorded note.
     return {

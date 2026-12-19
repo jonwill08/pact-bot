@@ -467,11 +467,11 @@ the Season 4 sample drafts, then set `EDITORIAL_AUTO_GENERATE=0` and
 
 Pillow renders original Pact Network cards (1080×1350 Discord, 1200×630 web preview)
 from verified box scores, confirmed transactions, and the existing power-ranking /
-award-race math. `/graphic` is admin-only and ephemeral. Approved game and
+award-race math from the published graphics_data feed. `/graphic` is admin-only and ephemeral. Approved game and
 transaction announcements can attach an image when `GRAPHICS_ANNOUNCE=1`; that
 flag defaults off. Render failures keep the existing text. Backfill proposals
 (`header=Backfill`) never auto-post graphics. Duplicate keys are stored in
-private state `graphics_announced.json`.
+private state `graphics_announced.json` before a send (a failed/uncertain image send does not retry automatically). Transaction previews require an unambiguous saved move, not just a roster entry. A championship preview requires an official champion and recorded clincher. Multi-event approvals currently show one preview image, while their original text summary covers every approved event.
 
 Hosting cost: none beyond the existing bot process (Pillow is in-process; no extra service).
 

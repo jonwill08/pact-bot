@@ -24,7 +24,7 @@ def _footer(payload: dict) -> str:
     season = payload.get("season_label") or ""
     if logged is None:
         return f"Pact Network  ·  {season}  ·  Verified data only"
-    return f"Pact Network  ·  {season}  ·  {logged} logged game{'s' if logged != 1 else ''}  ·  Not a weekly slate"
+    return f"Pact Network  ·  {season}  ·  {logged} logged game{'s' if logged != 1 else ''} "
 
 
 def render_game(payload: dict, size: str = "poster") -> Frame:
@@ -34,6 +34,8 @@ def render_game(payload: dict, size: str = "poster") -> Frame:
     a, b = sides[0], sides[1]
     kicker = "Championship" if payload.get("kind") == "championship" else ("Playoffs" if payload.get("playoff") or payload.get("kind") == "series" else "Final")
     title = payload.get("label") or "Final"
+    if payload.get("kind") == "championship":
+        title = f"{brand.short_team(max(sides, key=lambda s: s['pts'])['team'])} wins the title"
     frame, y = _base(size, kicker, title, payload.get("date") or "", _footer(payload))
     compact = frame.compact
     gap = 16
@@ -58,7 +60,7 @@ def render_game(payload: dict, size: str = "poster") -> Frame:
     y = y + card_h + (12 if compact else 20)
     series = payload.get("series")
     if series:
-        frame.fit(f"Series {series.get('wa', 0)}–{series.get('wb', 0)}  ·  {series.get('round') or 'Playoff series'}",
+        frame.fit(f"{brand.short_team(series.get('a') or a['team'])} {series.get('wa', 0)}–{series.get('wb', 0)} {brand.short_team(series.get('b') or b['team'])} · {series.get('round') or 'Playoff series'}",
                   frame.margin, y, frame.w - 2 * frame.margin, 22 if compact else 26, fill=brand.GOLD)
         y += 32 if compact else 40
     potg = payload.get("potg")
@@ -93,7 +95,7 @@ def render_transaction(payload: dict, size: str = "poster") -> Frame:
     frame, y = _base(size, kind, brand.short_team(team), payload.get("date") or "", _footer(payload))
     compact = frame.compact
     pal = brand.team_palette(team)
-    h = 200 if compact else 320
+    h = 125 if compact else 220
     frame.rounded((frame.margin, y, frame.w - frame.margin, y + h), pal["primary"])
     mark = load_mark(team, (72, 72) if compact else (110, 110))
     frame.paste_mark(mark, (frame.margin + 24, y + 24))
@@ -102,15 +104,13 @@ def render_transaction(payload: dict, size: str = "poster") -> Frame:
     deal = payload.get("deal") or ""
     if deal:
         frame.fit(deal, frame.margin + (110 if compact else 160), y + (80 if compact else 120), frame.w - 2 * frame.margin - 180, 22 if compact else 28, fill=pal["accent"])
-    else:
-        frame.fit("Confirmed terms only — no extra years invented", frame.margin + (110 if compact else 160), y + (80 if compact else 120),
-                  frame.w - 2 * frame.margin - 180, 16 if compact else 20, bold=False, fill=ink)
+
     y += h + 20
     note = payload.get("note") or ""
     if note:
-        for line in frame.wrap(note, frame.w - 2 * frame.margin, 16 if compact else 20, max_lines=5 if not compact else 3):
-            frame.text(line, frame.margin, y, 16 if compact else 20, fill=brand.MUTED)
-            y += 24 if compact else 28
+        for line in frame.wrap(note, frame.w - 2 * frame.margin, 24 if compact else 32, max_lines=6 if not compact else 4):
+            frame.text(line, frame.margin, y, 24 if compact else 32, fill=brand.WHITE)
+            y += 34 if compact else 44
     others = [t for t in (payload.get("teams") or []) if t and t != team]
     if others:
         frame.text("Also involved: " + ", ".join(brand.short_team(t) for t in others), frame.margin, y, 16, fill=brand.GOLD)
@@ -125,9 +125,9 @@ def render_ladder(payload: dict, size: str = "poster") -> Frame:
         "stock": "Stock Up / Stock Down",
         "fraud": "Fraud Watch",
         "milestones": "Milestones",
-        "awards": "Official Awards",
+        "awards": "Official Awards · Highlights",
     }.get(payload.get("kind"), "Pact Network")
-    kicker = "Pact Network"
+    kicker = "Official results" if payload.get("kind") == "awards" else "Calculated analysis · Unofficial"
     sub = f"{payload.get('season_label')}  ·  {payload.get('games_logged', 0)} logged games"
     frame, y = _base(size, kicker, title, sub, _footer(payload))
     compact = frame.compact
@@ -137,9 +137,9 @@ def render_ladder(payload: dict, size: str = "poster") -> Frame:
         for block in rows:
             frame.text(f"STOCK {block['label']}", frame.margin, y, 18, bold=True, fill=brand.PINK if block["label"] == "UP" else brand.GOLD)
             y += 28
-            items = block["items"][:4 if compact else 6]
+            items = block["items"][:6]
             if not items:
-                frame.text("Not enough logged games for this board.", frame.margin, y, 16, fill=brand.MUTED)
+                frame.text("No qualifying trends.", frame.margin, y, 16, fill=brand.MUTED)
                 y += 28
             for item in items:
                 if isinstance(item, str):
@@ -149,7 +149,7 @@ def render_ladder(payload: dict, size: str = "poster") -> Frame:
                     note = item.get("note") or item.get("sample") or ""
                 frame.fit(name.strip(), frame.margin, y, 360, 22)
                 frame.fit(str(note).strip(), frame.margin + 380, y, frame.w - frame.margin - 400, 16, bold=False, fill=brand.MUTED)
-                y += 28
+                y += 24 if compact else 28
             y += 8
         return frame
     if payload.get("kind") == "fraud":
@@ -164,7 +164,7 @@ def render_ladder(payload: dict, size: str = "poster") -> Frame:
                 y += 22
             y += 8
         return frame
-    max_rows = 6 if compact else 10
+    max_rows = 8 if compact else 10
     for i, row in enumerate(rows[:max_rows], 1):
         team = row.get("team") or ""
         name = row.get("name") or brand.short_team(team)
@@ -172,16 +172,16 @@ def render_ladder(payload: dict, size: str = "poster") -> Frame:
         record = row.get("record") or row.get("value") or row.get("line") or ""
         move = row.get("move")
         pal = brand.team_palette(team or name)
-        h = 44 if compact else 52
+        h = 43 if compact else 52
         frame.rounded((frame.margin, y, frame.w - frame.margin, y + h), pal["primary"] if team else brand.NAVY_2)
         ink = ink_on(pal["primary"] if team else brand.NAVY_2)
-        frame.fit(str(rank), frame.margin + 16, y + 10, 48, 24 if compact else 28, fill=brand.GOLD)
+        frame.fit("" if payload.get("kind") == "awards" else str(rank), frame.margin + 16, y + 10, 48, 24 if compact else 28, fill=brand.GOLD)
         frame.fit(name, frame.margin + 70, y + 10, 420 if compact else 520, 22 if compact else 26, fill=ink)
         frame.fit(str(record), frame.w - frame.margin - 220, y + 12, 140, 18, bold=False, fill=ink)
         if isinstance(move, int) and move:
             arrow = f"+{move}" if move > 0 else str(move)
             frame.fit(arrow, frame.w - frame.margin - 70, y + 12, 54, 18, fill=brand.GOLD)
-        y += h + 6
+        y += h + (5 if compact else 6)
     if not rows:
         frame.text(payload.get("reason") or "Waiting on logged games.", frame.margin, y, 18, fill=brand.MUTED)
     return frame

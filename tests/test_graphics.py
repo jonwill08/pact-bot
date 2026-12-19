@@ -72,4 +72,37 @@ def test_transaction_payload_omits_invented_years():
     p = tx_payload({"type": "Trade", "team": "Team Mace", "who": ["A", "B"], "note": "Mace sends A to Team Vee for B."}, season="4")
     assert p["deal"] == ""
     signed = tx_payload({"type": "Signed", "team": "Team Cut", "who": ["CashoutAC"], "note": "2 years + a player option"}, season="4")
-    assert "two-year" in signed["deal"]
+    assert signed["deal"] == "" and "2 years" in signed["note"]
+
+
+def test_preview_cannot_invent_signing_or_championship():
+    import pytest
+    from pactbot.data import League
+    from pactbot.graphic_commands import payload_for_preview,select_move
+    from pactbot.graphics_post import payload_for_game
+    l=League()
+    l.raw={"seasons":{"4":{"games":[game()]}}, "current_season":"4"}
+    assert payload_for_game(game(),"4",1)["kind"] == "game"
+    with pytest.raises(ValueError):
+        payload_for_preview(l,"championship","4")
+    with pytest.raises(ValueError):
+        payload_for_preview(l,"signing","4","Ace")
+    row={"type":"Signed","who":["Ace"],"team":"Team Cut","id":"confirmed"}
+    assert select_move([row],"signing","Ace")==row
+    with pytest.raises(ValueError):
+        select_move([row,dict(row,id="two")],"signing","Ace")
+    with pytest.raises(ValueError):
+        payload_for_preview(l,"game","4","unrecognized")
+
+
+def test_state_failure_prevents_auto_graphic(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from pactbot.graphics_post import maybe_file
+    monkeypatch.setenv("GRAPHICS_ANNOUNCE","1")
+    class Agent:
+        async def get_state(self,path):
+            return {}
+        async def put_state(self,*args):
+            return False
+    assert asyncio.run(maybe_file(Agent(),{"kind":"add_game"},SimpleNamespace(committed=True),game_payload(game(),season="3"),"test")) is None

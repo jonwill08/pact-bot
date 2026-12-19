@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from io import BytesIO
+from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from . import brand
 
@@ -32,6 +33,19 @@ def _open(path: Path) -> Image.Image:
     return img.convert("RGBA")
 
 
+@lru_cache(maxsize=2)
+def league_wolf(path: Path) -> Image.Image:
+    # The supplied pink artwork has a white canvas. Retain its pink ink,
+    # not the surrounding white rectangle, for dark broadcast backgrounds.
+    img = _open(path)
+    r,g,b,a = img.split()
+    mask = ImageChops.subtract(r,g).point(lambda v: min(255, v*4))
+    mask = ImageChops.multiply(mask,a)
+    result = Image.new("RGBA",img.size,brand.PINK+(0,))
+    result.putalpha(mask)
+    bounds = mask.getbbox()
+    return result.crop(bounds) if bounds else result
+
 def fit_image(img: Image.Image, box: tuple[int, int]) -> Image.Image:
     w, h = box
     scaled = img.copy()
@@ -41,11 +55,12 @@ def fit_image(img: Image.Image, box: tuple[int, int]) -> Image.Image:
     return out
 
 
+@lru_cache(maxsize=64)
 def load_mark(team: str | None, box: tuple[int, int]) -> Image.Image:
     path = brand.logo_path(team)
     if path and path.is_file():
         try:
-            return fit_image(_open(path), box)
+            return fit_image(league_wolf(path) if not team else _open(path), box)
         except Exception:
             pass
     pal = brand.team_palette(team or "")
@@ -89,8 +104,7 @@ class Frame:
             r = int(brand.NAVY[0] * (1 - t) + brand.NAVY_2[0] * t)
             g = int(brand.NAVY[1] * (1 - t) + brand.NAVY_2[1] * t)
             b = int(brand.NAVY[2] * (1 - t) + 28 * t)
-            for x in range(self.w):
-                pix[x, y] = (r, g, b)
+            ImageDraw.Draw(overlay).line((0,y,self.w-1,y),fill=(r,g,b))
         self.img.paste(overlay)
         self.draw = ImageDraw.Draw(self.img)
         # Pink rail
@@ -113,15 +127,13 @@ class Frame:
         if not path:
             return
         try:
-            wolf = _open(path)
+            wolf = league_wolf(path)
         except Exception:
             return
         size = int(self.w * (0.28 if self.compact else 0.42))
         wolf = fit_image(wolf, (size, size))
-        tint = Image.new("RGBA", wolf.size, (255, 255, 255, 0))
-        tint.paste(wolf, (0, 0), wolf)
-        faded = tint.copy()
-        faded.putalpha(alpha)
+        faded = wolf.copy()
+        faded.putalpha(wolf.getchannel("A").point(lambda a: a * alpha // 255))
         x = self.w - size - 20
         y = 20 if self.compact else 80
         base = self.img.convert("RGBA")
@@ -202,5 +214,5 @@ class Frame:
 
     def png_bytes(self) -> bytes:
         buf = BytesIO()
-        self.img.save(buf, format="PNG", optimize=True)
+        self.img.save(buf, format="PNG", compress_level=5)
         return buf.getvalue()

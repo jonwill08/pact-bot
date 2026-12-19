@@ -1084,23 +1084,26 @@ class Agent:
 
     async def _graphic_file(self, change: dict, done: ApplyResult):
         """Render an announcement image when GRAPHICS_ANNOUNCE=1. Failures return None."""
-        from .graphics_post import game_key, logged_games, maybe_file, payload_for_game, payload_for_move, season_of, tx_key
-        season = season_of(self)
-        kind = change.get("kind")
-        if kind in ("add_game", "add_games"):
-            game = done.game or ((done.games or [None])[-1])
-            if not game:
+        try:
+            from .graphics.announce import announce_enabled, is_backfill
+            if not announce_enabled() or not done.committed or is_backfill(change):
                 return None
-            before = [g for g in (done.before or []) if not g.get("playoff")]
-            added = [g for g in (done.games or ([done.game] if done.game else [])) if g and not g.get("playoff")]
-            payload = payload_for_game(game, season, len(before) + len(added) or logged_games(self, season))
-            return await maybe_file(self, change, done, payload, game_key(season, game))
-        if kind == "moves":
-            moves = ((done.editorial_event or {}).get("moves") or (change.get("args") or {}).get("moves") or [])
-            if not moves:
-                return None
-            move = moves[0]
-            return await maybe_file(self, change, done, payload_for_move(move, season), tx_key(move))
+            from .graphics_post import game_key, logged_games, maybe_file, payload_for_game, payload_for_move, season_of, tx_key
+            season = season_of(self)
+            kind = change.get("kind")
+            if kind in ("add_game", "add_games"):
+                game = done.game or ((done.games or [None])[-1])
+                if not game: return None
+                return await maybe_file(self, change, done, payload_for_game(game, season, logged_games(self, season) + len([g for g in done.games if not g.get("playoff")])), game_key(season, game))
+            if kind == "moves":
+                event = done.editorial_event or {}
+                moves = event.get("moves") or []
+                if not moves: return None
+                move = moves[0]
+                season = str(event.get("season") or season).removeprefix("s")
+                return await maybe_file(self, change, done, payload_for_move(move, season), tx_key(move))
+        except Exception:
+            log.exception("graphic preparation failed; preserving text")
         return None
 
     async def _graphic_followup(self, channel, change: dict, done: ApplyResult) -> None:
@@ -1181,7 +1184,13 @@ class Agent:
                 recap_line = done.recap if change["kind"] == "add_game" else ""
                 text = published_message(done.message, recap_line, note)
                 graphic = await self._graphic_file(change, done)
-                await channel.send(text, file=graphic, allowed_mentions=none) if graphic else await channel.send(text, allowed_mentions=none)
+                if graphic:
+                    try:
+                        await channel.send(text, file=graphic, allowed_mentions=none)
+                    except discord.HTTPException:
+                        await channel.send(text, allowed_mentions=none)
+                else:
+                    await channel.send(text, allowed_mentions=none)
             if change["kind"] in ("add_game", "add_games"):
                 await self._streak_alert(channel, done)
             asyncio.create_task(self._editorial_after(change, done))
