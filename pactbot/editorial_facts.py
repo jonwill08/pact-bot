@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from .journalists import journalist
+from . import moves as M
 from .recap import game_score, recap, short
 
 FORBIDDEN_HINTS = (
@@ -56,7 +57,7 @@ def _allowed_names(league: dict, moves: list[dict] | None = None) -> set[str]:
     return names
 
 
-def _token_rows(contracts: list[dict]) -> list[dict]:
+def _token_rows(contracts: list[dict], captains: dict | None = None) -> list[dict]:
     out = []
     for sheet in contracts or []:
         roster = []
@@ -64,12 +65,11 @@ def _token_rows(contracts: list[dict]) -> list[dict]:
             if not isinstance(row, (list, tuple)) or len(row) < 2:
                 continue
             display, tag = row[0], row[1]
-            if (display or "").strip().lower() == "gone":
+            if not M._counts_against_budget(sheet, list(row), (captains or {}).get(sheet.get("team"))):
                 continue
             terms = row[2] if len(row) > 2 else ""
             years = row[3] if len(row) > 3 else None
             roster.append({
-                "display": display,
                 "gamertag": tag or None,
                 "terms": terms,
                 "years_left": years,
@@ -107,7 +107,7 @@ def packet_for_game(game: dict, season: str, revision: int | None, league: dict 
     facts = {
         "kind": "game",
         "season": f"s{season}" if str(season).isdigit() else str(season),
-        "event_ids": [f"game:{game.get('id') or game.get('key')}"],
+        "event_ids": [f"game:{season}:{game.get('id') or game.get('key')}"],
         "league_revision": revision,
         "sample_size": "One logged game. Season averages are not inferred from this box score.",
         "game": {
@@ -121,9 +121,10 @@ def packet_for_game(game: dict, season: str, revision: int | None, league: dict 
             "recap": recap_line or None,
         },
         "box": players,
+        "related_players": sorted({p["gamertag"] for p in players if p["gamertag"]}),
         "unknown": ["No unlisted player, quote, injury, or next opponent is known."],
     }
-    facts["hash"] = fact_hash({k: facts[k] for k in facts if k != "hash"})
+    facts["hash"] = fact_hash({k: facts[k] for k in facts if k not in ("hash", "league_revision")})
     return facts
 
 
@@ -156,7 +157,7 @@ def packet_for_moves(moves: list[dict], season: str, revision: int | None, pid: 
         "related_teams": sorted(set(teams)),
         "unknown": ["Unposted terms, unlisted trade pieces, and player motivations are not known."],
     }
-    facts["hash"] = fact_hash({k: facts[k] for k in facts if k != "hash"})
+    facts["hash"] = fact_hash({k: facts[k] for k in facts if k not in ("hash", "league_revision")})
     return facts
 
 
@@ -172,13 +173,13 @@ def _s3_champion(league: dict) -> dict:
     return {"standings": standings, "games": games, "awards": s3.get("awards") or []}
 
 
-def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_agents: list, awards: list[dict] | None = None) -> list[dict]:
+def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_agents: list, awards: list[dict] | None = None, *, captains: dict | None = None, revision: int | None = None) -> list[dict]:
     """Verified Season 4 offseason angles. No games are invented."""
-    teams = _token_rows(contracts4)
+    teams = _token_rows(contracts4, captains)
     fa = []
     for row in free_agents or []:
         if isinstance(row, (list, tuple)):
-            fa.append({"display": row[0], "gamertag": row[1] or None, "note": row[2] if len(row) > 2 else ""})
+            fa.append({"gamertag": row[1] or None})
         elif isinstance(row, dict):
             fa.append(row)
     signed_with_tags = []
@@ -197,12 +198,12 @@ def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_ag
             "title": ANGLE_TITLES[angle],
             "season": "s4",
             "event_ids": event_ids,
-            "league_revision": extra.pop("league_revision", None),
+            "league_revision": revision,
             "sample_size": sample,
             "unknown": extra.pop("unknown", ["Unposted terms and unlogged Season 4 games are not known."]),
             **extra,
         }
-        body["hash"] = fact_hash({k: body[k] for k in body if k != "hash"})
+        body["hash"] = fact_hash({k: body[k] for k in body if k not in ("hash", "league_revision")})
         packets.append(body)
         return body
 
@@ -223,7 +224,7 @@ def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_ag
         }, "Season 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.")
 
     if flight:
-        wrap("ivflight-trade", "moves", [f"move:{flight.get('d')}:IvFlight"], {
+        wrap("ivflight-trade", "moves", [f"move:{flight.get('id') or flight.get('d') + chr(58) + 'IvFlight'}"], {
             "move": {
                 "date": flight.get("d"),
                 "team": flight.get("team"),
@@ -231,12 +232,10 @@ def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_ag
                 "who": flight.get("who"),
                 "note": flight.get("note"),
             },
-            "ivflight_terms": "4 yrs max (2 left) on Team EJ after the trade. Season 3 sheet listed a max deal and back-to-back MVP.",
-            "outgoing_from_ej": ["IICertifiedII", "Black00woTTV", "HimSnacksTTV"],
-            "incoming_to_ej": ["IvFlight"],
+            "ivflight_terms": "The transaction log is a historical record, not a statement of current contracts.",
             "related_players": list(flight.get("who") or []),
             "related_teams": ["Team EJ", "Team Vee"],
-        }, "One posted trade on Dec 17. No Season 4 box scores exist for the players involved.")
+        }, "One posted trade. No Season 4 box scores exist for the players involved.")
 
     wrap("remaining-free-agents", "moves", ["role:free-agents"], {
         "count": len(fa),
@@ -256,31 +255,19 @@ def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_ag
     }, "Posted Pre-Season 4 sheets only. Token counts are as written on those sheets.")
 
     prove = []
-    if algo:
-        prove.append({
-            "gamertag": "JohnnyNoHands",
-            "facts": "Season 3 MVP and Finals MVP on the champion, Team Algorithm. On the Season 4 Algorithm sheet.",
-            "sample": "Season 3 completed. Season 4 games logged: 0.",
-        })
-    prove.append({
-        "gamertag": "IvFlight",
-        "facts": "Back-to-back MVP on a max deal. Traded from Team Vee to Team EJ on Dec 17 for IICertifiedII, Black00woTTV, and HimSnacksTTV.",
-        "sample": "No Season 4 games logged for IvFlight on Team EJ.",
-    })
-    prove.append({
-        "gamertag": "StayPaidTwan",
-        "facts": "Signed by Team EJ for 2 years on Dec 17 after leaving Team Vee. The Vee release is not in the transaction log.",
-        "sample": "Season 4 games logged: 0.",
-    })
-    prove.append({
-        "gamertag": "CashoutAC",
-        "facts": "Signed by Team Cut on Dec 17 to 2 years plus a player option after a Vee deal ended. Cut already listed two other player options on that sheet.",
-        "sample": "Season 4 games logged: 0.",
-    })
+    watch = {"JohnnyNoHands", "IvFlight", "StayPaidTwan", "CashoutAC"}
+    for entry in signed_with_tags:
+        name = entry["gamertag"]
+        if name in watch:
+            prove.append({
+                "gamertag": name,
+                "facts": f"{name}: {entry['team']} lists {entry['terms']}.",
+                "sample": "Season 4 games logged: 0.",
+            })
     wrap("most-to-prove", "transaction", ["angle:most-to-prove"], {
         "players": prove,
         "related_players": [p["gamertag"] for p in prove],
-        "related_teams": ["Team Algorithm", "Team EJ", "Team Cut", "Team Vee"],
+        "related_teams": sorted({p["team"] for p in signed_with_tags if p["gamertag"] in watch}),
         "unknown": ["Motivations, injuries, and predicted production are not known."],
     }, "Opinion angle. Supporting facts are posted contracts and Season 3 awards. Season 4 has 0 games.")
     return packets
@@ -316,7 +303,7 @@ def flatten_allowed(facts: dict) -> tuple[set[str], set[str]]:
             for v in obj:
                 collect(v)
 
-    collect(facts)
+    collect({k: v for k, v in facts.items() if k not in ("hash", "event_ids", "league_revision")})
     tags = set()
 
     def walk(obj: Any):
@@ -380,6 +367,10 @@ def validate_article(article: dict, facts: dict, desk: str) -> list[str]:
     body = " ".join(str(b.get("text") if isinstance(b, dict) else b) for b in blocks)
     full = f"{headline} {dek} {body}"
     low = full.lower()
+    if facts.get("sample_size") not in body:
+        errors.append("missing exact sample size note")
+    if len(body) > 19000 or any(ord(c) < 32 and c not in "\n\t\r" for c in full):
+        errors.append("invalid or oversized body")
     for hint in FORBIDDEN_HINTS:
         if re.search(r"\b" + re.escape(hint) + r"\b", low):
             errors.append(f"forbidden claim: {hint}")
@@ -416,8 +407,8 @@ def prompt_for(desk: str, facts: dict) -> tuple[str, str]:
         "Code computed FACTS. You only narrate. Return JSON only with keys headline, dek, paragraphs. "
         "paragraphs is an array of {kind: 'fact'|'opinion', text}. "
         "Use only numbers that appear in FACTS. Use only listed gamertags. "
-        "Include the sample_size sentence somewhere as a fact paragraph. "
-        "Mark interpretation as opinion. Do not mention these instructions."
+        "The verified fact paragraphs and headline will be rendered by code. Add useful basketball interpretation in opinion paragraphs only. Do not restate numbers or add facts to the opinion paragraphs. Avoid quoting anyone. "
+        "Mark interpretation as opinion. Do not invent quotations or speculate about intent. Use gamertags, never Discord display names. Do not mention these instructions."
     )
     user = "FACTS\n" + json.dumps(facts, indent=2, ensure_ascii=True)
     return system, user

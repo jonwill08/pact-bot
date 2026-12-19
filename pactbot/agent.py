@@ -130,6 +130,7 @@ class ApplyResult:
     before: list = field(default_factory=list)   # the current season's games as fetched, before this publish added any
     keep_pending: bool = False                   # nothing changed, but keep the approval open so a re-react retries
     preview: str = ""
+    editorial_event: dict | None = None         # committed move entries, IDs and source revision
     reapprove: bool = False                      # facts changed: replace the preview and wait for a fresh ✅
 
     def __str__(self) -> str:
@@ -1059,12 +1060,8 @@ class Agent:
         try:
             from .editorial import maybe_after_event
             kind = change.get("kind")
-            if kind == "moves" and done.committed:
-                await maybe_after_event("moves", {
-                    "season": f"s{self._recording()}",
-                    "moves": (change.get("args") or {}).get("moves") or [],
-                    "pid": (change.get("args") or {}).get("pid"),
-                }, self.league.raw)
+            if kind == "moves" and done.committed and done.editorial_event:
+                await maybe_after_event("moves", done.editorial_event, self.league.raw)
             elif kind in ("add_game", "add_games") and done.committed:
                 games = done.games or ([done.game] if done.game else [])
                 for game in games:
@@ -1137,7 +1134,7 @@ class Agent:
                 return
             if change["kind"] == "moves":
                 await self._edit_or_send(channel, mid, done.message)
-                await self._editorial_after(change, done)
+                asyncio.create_task(self._editorial_after(change, done))
                 await self._checkmark_sources(change.get("sources", []))
                 return
             if change["kind"] == "add_games":
@@ -1152,7 +1149,7 @@ class Agent:
                 await channel.send(published_message(done.message, recap_line, note), allowed_mentions=none)
             if change["kind"] in ("add_game", "add_games"):
                 await self._streak_alert(channel, done)
-            await self._editorial_after(change, done)
+            asyncio.create_task(self._editorial_after(change, done))
             await self._checkmark_sources(change.get("sources", []))
         except Exception as e:
             log.exception("published, but the follow-up failed")

@@ -33,27 +33,16 @@ def setup(tree: app_commands.CommandTree, guild: discord.Object) -> None:
             return
         await inter.response.defer(ephemeral=True)
         try:
-            from .editorial_facts import season4_offseason_packets
-            src = editorial.load_s4_source()
-            packets = {p["angle"]: p for p in season4_offseason_packets(src.get("TX") or [], src.get("CONTRACTS4") or [], src.get("FREE_AGENTS") or [])}
-            facts = packets.get(angle)
-            if not facts:
-                await inter.followup.send("Unknown angle.", ephemeral=True)
-                return
-            desk = desk or {
-                "algorithm-repeat": "historian",
-                "ivflight-trade": "insider",
-                "remaining-free-agents": "insider",
-                "roster-construction": "analyst",
-                "most-to-prove": "hater",
-            }.get(angle, "reporter")
-            store = editorial.EditorialStore()
-            row = await editorial.generate_for_facts(desk, facts, store=store if store.db.configured else None)
-            extra = " (already stored)" if row.get("duplicate") else ""
+            facts = await editorial.current_offseason_facts(angle)
+            desk = desk or editorial.DEFAULT_DESKS.get(angle, "reporter")
+            row = await editorial.generate_for_facts(desk, facts, store=editorial.EditorialStore())
+            label = "Already saved" if row.get("duplicate") else "Drafted for review"
             await inter.followup.send(
-                f"Drafted for review{extra} (auto-publish is off):\n**{row['headline']}** · {row['desk']} · `{row['slug']}` · {row['status']}",
-                ephemeral=True,
+                f"{label}: **{row['headline']}** · {row['desk']} · `{row['slug']}` · {row['status']}",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
             )
+        except ValueError as e:
+            await inter.followup.send(str(e)[:300], ephemeral=True)
         except Exception:
             log.exception("editorial-generate failed")
             await inter.followup.send("Generation failed. The bot is still running.", ephemeral=True)

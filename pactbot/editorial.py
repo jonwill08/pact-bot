@@ -1,12 +1,12 @@
 """Generate, ground, store, and publish Pact Network columns. Failures never raise into the bot loop."""
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import re
 import uuid
-from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 
 from . import journalists, llm
 from .editorial_facts import (
+    flatten_allowed,
     packet_for_game,
     packet_for_moves,
     prompt_for,
@@ -33,8 +34,47 @@ def load_s4_source() -> dict:
     if not SOURCE_PATH.is_file():
         return {"TX": [], "CONTRACTS4": [], "FREE_AGENTS": []}
     return json.loads(SOURCE_PATH.read_text())
+
+DEFAULT_DESKS = {"algorithm-repeat": "historian", "ivflight-trade": "insider", "remaining-free-agents": "insider", "roster-construction": "analyst", "most-to-prove": "hater"}
+_GENERATION_LOCK = asyncio.Lock()
+
 SETTINGS_AUTO_GENERATE = "auto_generate"
 SETTINGS_AUTO_PUBLISH = "auto_publish"
+
+
+async def current_offseason_facts(angle: str) -> dict:
+    from psycopg.rows import dict_row
+    from .league_moves_db import database_moves_enabled, league_database_url, load_sheet_conn
+    url = os.environ.get("LEAGUE_DATA_URL", "").strip()
+    if not url or not database_moves_enabled():
+        raise ValueError("Live league feed is unavailable")
+    async with httpx.AsyncClient(timeout=10, follow_redirects=True) as http:
+        response = await http.get(url, headers={"Cache-Control": "no-cache"})
+        response.raise_for_status()
+        league = response.json()
+    seasons = league.get("seasons") or {}
+    if str(league.get("recording_season")) != "4" or not isinstance(seasons.get("4"), dict) or seasons["4"].get("games") or seasons["4"].get("status") != "not started":
+        raise ValueError("These angles are only for the Season 4 offseason")
+    s3 = seasons.get("3") or {}
+    winners = {a["award"]: a.get("players") for a in s3.get("awards") or []}
+    if s3.get("champion") != "Team Algorithm" or not all("JohnnyNoHands" in (winners.get(a) or []) for a in ("MVP", "Finals MVP")):
+        raise ValueError("Season 3 championship facts could not be verified")
+    db = PostgresState(league_database_url())
+    async with db.connection() as conn:
+        await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        conn.row_factory = dict_row
+        revision = await (await conn.execute("SELECT revision FROM public.league_snapshots WHERE season='s4'")).fetchone()
+        sheet = await load_sheet_conn(conn, "s4")
+        ids = await (await conn.execute("SELECT public_id FROM pact_private.moves WHERE season='s4' AND applied ORDER BY public_id")).fetchall()
+    if not revision or not sheet or len(sheet["CONTRACTS4"]) != 8 or len(ids) != len(sheet["TX"]):
+        raise ValueError("Published Season 4 sheet is unavailable")
+    moves = [dict(tx, id=row["public_id"]) for tx, row in zip(sheet["TX"], ids)]
+    packets = season4_offseason_packets(moves, sheet["CONTRACTS4"], sheet["FREE_AGENTS"],
+                                        captains=sheet["CAPT3"], revision=revision["revision"])
+    facts = next((p for p in packets if p["angle"] == angle), None)
+    if not facts:
+        raise ValueError("No verified facts for that angle")
+    return facts
 
 
 def auto_generate_enabled(env=None) -> bool:
@@ -66,7 +106,7 @@ def max_per_day(env=None) -> int:
 def slugify(parts: list[str]) -> str:
     raw = "-".join(re.sub(r"[^a-z0-9]+", "-", (p or "").lower()).strip("-") for p in parts)
     raw = re.sub(r"-{2,}", "-", raw).strip("-")
-    return (raw or "column")[:80]
+    return (raw or "column")[:80].strip("-")
 
 
 def parse_model_json(text: str) -> dict | None:
@@ -109,8 +149,8 @@ def fallback_article(desk: str, facts: dict) -> dict:
     if facts.get("angle") == "ivflight-trade":
         move = facts.get("move") or {}
         who = ", ".join(move.get("who") or [])
-        headline = "EJ and Vee complete the IvFlight trade."
-        dek = str(move.get("note") or "")
+        headline = "Revisiting the IvFlight trade."
+        dek = "From the posted transaction log."
         paras = [
             {"kind": "fact", "text": f"On {move.get('date')}, {move.get('team')} logged a {move.get('type')} involving {who}."},
             {"kind": "fact", "text": str(move.get("note") or "")},
@@ -127,13 +167,13 @@ def fallback_article(desk: str, facts: dict) -> dict:
             {"kind": "fact", "text": sample},
         ]
     elif facts.get("angle") == "remaining-free-agents":
-        tags = [r.get("gamertag") or r.get("display") for r in facts.get("free_agents") or []]
+        tags = [r.get("gamertag") for r in facts.get("free_agents") or []]
         headline = f"{facts.get('count')} players remain on the free-agent list."
         dek = "Posted Discord free-agent role snapshot. No team interest is recorded here."
         paras = [
-            {"kind": "fact", "text": "Gamertags on the list: " + ", ".join(t for t in tags if t) + "."},
+            {"kind": "fact", "text": "Verified gamertags on the list: " + (", ".join(t for t in tags if t) or "none") + "."},
             {"kind": "fact", "text": sample},
-            {"kind": "opinion", "text": "Until a signing is posted, none of these names are on a Season 4 sheet."} if j["desk"] != "reporter" else {"kind": "fact", "text": "No Season 4 signing is attached to this list in FACTS."},
+            {"kind": "fact", "text": "This list does not establish interest from any team."},
         ]
     elif facts.get("angle") == "roster-construction":
         bits = [f"{t['team']} {t['used']}/{t['cap']} tokens, {t['roster_size']} players" for t in facts.get("teams") or []]
@@ -167,12 +207,12 @@ def fallback_article(desk: str, facts: dict) -> dict:
             f"{m.get('date')} {m.get('team')} {m.get('type')} {', '.join(m.get('who') or [])}"
             for m in rows
         ) or sample
-        paras = [{"kind": "fact", "text": line}, {"kind": "fact", "text": sample}]
+        paras = [{"kind": "fact", "text": line}] + [{"kind": "fact", "text": str(m["note"])} for m in rows if m.get("note")] + [{"kind": "fact", "text": sample}]
     paras = [p for p in paras if str(p.get("text") or "").strip()]
     if j["desk"] == "hater" and facts.get("angle"):
         paras.insert(-1, {"kind": "opinion", "text": "That is the sheet. The basketball argument starts there, not in guesswork."})
         if facts.get("angle") == "ivflight-trade":
-            headline = "Vee sent the back-to-back MVP to EJ. The log is the log."
+            headline = "The IvFlight trade is on the books."
         elif facts.get("angle") == "most-to-prove":
             headline = "Season 4 has zero games. These names still have something to answer."
         elif facts.get("angle") == "algorithm-repeat":
@@ -188,18 +228,33 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
     if cfg.enabled:
         system, user = prompt_for(desk, facts)
         own = http is None
-        client = http or httpx.AsyncClient(timeout=45)
+        client = http
         try:
+            client = client or httpx.AsyncClient(timeout=45)
             raw = await llm.complete_text(client, cfg, system, user)
             draft = parse_model_json(raw)
         except Exception:
             log.exception("editorial complete failed")
             draft = None
         finally:
-            if own:
+            if own and client is not None:
                 await client.aclose()
-    if not draft:
-        draft = fallback_article(desk, facts)
+    verified = fallback_article(desk, facts)
+    if draft:
+        # Keep the verified claims and title exactly as computed. The model may add
+        # interpretation, never substitute a factual paragraph or quote.
+        _, tags = flatten_allowed(facts)
+        def safe_opinion(text):
+            # Do not let commentary smuggle new statistical claims. Gamertags
+            # containing digits are still allowed; all opinions require review.
+            for tag in sorted(tags, key=len, reverse=True):
+                text = re.sub(re.escape(tag), "", text, flags=re.I)
+            return not re.search(r'\d|["“”]', text)
+        opinions = [{"kind": "opinion", "text": p["text"]} for p in draft["paragraphs"]
+                    if p["kind"] == "opinion" and safe_opinion(p["text"])][:5]
+        draft = {**verified, "paragraphs": verified["paragraphs"] + opinions}
+    else:
+        draft = verified
     errors = validate_article(draft, facts, desk)
     if errors:
         log.warning("editorial grounding failed (%s): %s", desk, errors)
@@ -266,6 +321,14 @@ class EditorialStore:
                 "AT TIME ZONE 'America/New_York'")
             return int((await cur.fetchone())[0])
 
+    async def find_article(self, journalist_id: str, fact_hash: str) -> dict | None:
+        async with self.db.connection() as conn:
+            cur = await conn.execute(
+                "SELECT slug, headline, desk, status FROM pact_private.editorial_articles "
+                "WHERE journalist_id=%s AND fact_hash=%s", (journalist_id, fact_hash))
+            row = await cur.fetchone()
+            return dict(zip(("slug", "headline", "desk", "status"), row)) if row else None
+
     async def insert_article(self, row: dict) -> str | None:
         """Insert a review draft. Returns slug, or None on duplicate/failure."""
         sql = """
@@ -327,28 +390,33 @@ def _bool_setting(value, default=False) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, dict) and "enabled" in value:
-        return bool(value["enabled"])
+        return value["enabled"] is True
     return str(value).strip().lower() in ("1", "true", "yes")
 
 
 async def generate_for_facts(desk: str, facts: dict, store: EditorialStore | None = None, http=None, cfg=None) -> dict:
-    draft = await narrate(desk, facts, http=http, cfg=cfg)
-    row = article_row(desk, facts, draft, status="review")
-    if auto_publish_enabled():
-        row["status"] = "published"
-        row["published_at"] = datetime.now(timezone.utc).isoformat()
-    if store and store.db.configured:
-        try:
-            slug = await store.insert_article(row)
-            row["stored"] = bool(slug)
-            if slug:
-                row["slug"] = slug
-            else:
-                row["duplicate"] = True
-        except Exception:
-            log.exception("editorial persist failed")
-            row["stored"] = False
-    return row
+    if desk not in journalists.DESKS:
+        raise ValueError("Unknown journalist desk")
+    if store is None:  # local preview helper only; never used by production entry points
+        return article_row(desk, facts, await narrate(desk, facts, http=http, cfg=cfg))
+    if not store.db.configured:
+        raise ValueError("Editorial database is not configured")
+    async with _GENERATION_LOCK:
+        # One bot process generates drafts. Fail before using AI if the schema is unavailable.
+        existing = await store.find_article(journalist(desk)["id"], facts["hash"])
+        if existing:
+            return dict(existing, stored=True, duplicate=True)
+        if await store.count_today() >= max_per_day():
+            raise ValueError("Editorial daily draft limit reached")
+        draft = await narrate(desk, facts, http=http, cfg=cfg)
+        row = article_row(desk, facts, draft, status="review")
+        slug = await store.insert_article(row)
+        if not slug:
+            existing = await store.find_article(row["journalist_id"], row["fact_hash"])
+            if not existing:
+                raise ValueError("Draft was not saved")
+            return dict(existing, stored=True, duplicate=True)
+        return dict(row, stored=True)
 
 
 async def maybe_after_event(kind: str, payload: dict, league_raw: dict | None = None) -> list[dict]:
@@ -357,8 +425,10 @@ async def maybe_after_event(kind: str, payload: dict, league_raw: dict | None = 
         if not auto_generate_enabled():
             return []
         store = EditorialStore()
-        db_flag = await store.setting(SETTINGS_AUTO_GENERATE, True) if store.db.configured else True
-        if store.db.configured and not _bool_setting(db_flag, True):
+        if not store.db.configured:
+            return []
+        db_flag = await store.setting(SETTINGS_AUTO_GENERATE, False)
+        if not _bool_setting(db_flag, False):
             return []
         if store.db.configured:
             try:
@@ -372,7 +442,7 @@ async def maybe_after_event(kind: str, payload: dict, league_raw: dict | None = 
         facts = None
         season = payload.get("season") or "s4"
         revision = payload.get("revision")
-        if kind == "game" and payload.get("game"):
+        if kind == "game" and payload.get("game") and payload["game"].get("id") is not None:
             facts = packet_for_game(payload["game"], season, revision, league_raw)
         elif kind == "moves" and payload.get("moves"):
             facts = packet_for_moves(payload["moves"], season, revision, payload.get("pid"))
@@ -380,7 +450,9 @@ async def maybe_after_event(kind: str, payload: dict, league_raw: dict | None = 
             return []
         out = []
         for desk in desks:
-            out.append(await generate_for_facts(desk, facts, store=store if store.db.configured else None))
+            if await store.count_today() >= max_per_day():
+                break
+            out.append(await generate_for_facts(desk, facts, store=store))
         return out
     except Exception:
         log.exception("editorial after-event failed")

@@ -701,7 +701,7 @@ async def apply_database_moves(agent, change: dict, approver: str):
                     _maybe_fail(agent, "contract")
                     await update_budgets(conn, season, after)
                     _maybe_fail(agent, "budget")
-                    await record_audit(conn, season, pid, [mv for mv in moves if mv not in skipped], added, after,
+                    public_ids = await record_audit(conn, season, pid, [mv for mv in moves if mv not in skipped], added, after,
                                        approver, message_id)
                     _maybe_fail(agent, "audit")
                     cur = await conn.execute(
@@ -709,6 +709,8 @@ async def apply_database_moves(agent, change: dict, approver: str):
                     revision = (await cur.fetchone())["revision"]
                     _maybe_fail(agent, "publish")
                     res.committed = True
+                    res.editorial_event = {"season": season, "revision": revision,
+                                           "moves": [dict(tx, id=public_id) for tx, public_id in zip(added, public_ids)]}
                     res.message = (
                         f"✅ Saved by {approver}:\n"
                         + "\n".join(f"- {M.describe(x)}" for x in moves if x not in skipped)

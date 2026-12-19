@@ -162,3 +162,44 @@ async def test_season4_sample_set(monkeypatch):
     assert all(r["status"] == "review" for r in rows)
     assert all(r["source_event_ids"] for r in rows)
     assert all(r["sample_size_note"] for r in rows)
+
+
+@pytest.mark.asyncio
+async def test_model_cannot_replace_verified_facts(monkeypatch):
+    facts = packet_for_moves([{"id": "tx999", "date": "Dec 19", "team": "Team Cut",
+                              "type": "Signed", "who": ["DemoGuard"], "note": "Posted."}], "s4", 2)
+    cfg = llm.AIConfig("xai", "k", "grok-4.7", llm.XAI_URL, "Grok")
+    async def invented(*args, **kwargs):
+        return json.dumps({"headline": "DemoGuard signed for 999 years", "dek": "Invented",
+                           "paragraphs": [{"kind": "fact", "text": "DemoGuard signed for 999 years."},
+                                          {"kind": "opinion", "text": "Interesting roster construction."}]})
+    monkeypatch.setattr(llm, "complete_text", invented)
+    async with httpx.AsyncClient(trust_env=False) as http:
+        row = await editorial.narrate("insider", facts, http=http, cfg=cfg)
+    assert "999 years" not in json.dumps(row)
+    assert any(p["kind"] == "opinion" for p in row["paragraphs"])
+
+
+@pytest.mark.asyncio
+async def test_http_rejects_client_supplied_facts(monkeypatch):
+    from starlette.applications import Starlette
+    from pactbot import editorial_http
+    async def admin(_request):
+        return True
+    async def unexpected(*args):
+        pytest.fail("Unverified facts reached generation")
+    monkeypatch.setattr(editorial_http, "admin_ok", admin)
+    monkeypatch.setattr(editorial, "current_offseason_facts", unexpected)
+    app = Starlette(routes=editorial_http.routes())
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://bot.test", trust_env=False) as http:
+        r = await http.post("/editorial/generate", json={"angle": "remaining-free-agents", "free_agents": ["Fake"]})
+        assert r.status_code == 400
+        r = await http.post("/editorial/generate", json={"kind": "game", "game": {}})
+        assert r.status_code == 400
+        r = await http.post("/editorial/generate", headers={"Origin": "https://evil.test"}, json={"angle": "remaining-free-agents"})
+        assert r.status_code == 403
+
+
+def test_dedupe_event_ignores_unrelated_revision():
+    move = {"id": "tx999", "date": "Dec 19", "team": "Team Cut", "type": "Signed", "who": ["DemoGuard"]}
+    assert packet_for_moves([move], "s4", 2)["hash"] == packet_for_moves([move], "s4", 4)["hash"]
