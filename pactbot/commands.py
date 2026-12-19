@@ -32,7 +32,7 @@ def stats_embed(league: League, name: str, season: str | None, site: str) -> dis
     s = season or league.current
     reg = league.player_line(name, s)
     po = league.player_line(name, s, playoffs=True)
-    if not reg and not po and s == league.current and len(league.seasons()) > 1:
+    if not reg and not po and season is None and not league.games(s) and s == league.current and len(league.seasons()) > 1:
         # No games yet this season: fall back to last season.
         prev = league.seasons()[-2]
         reg, po, s = league.player_line(name, prev), league.player_line(name, prev, True), prev
@@ -101,7 +101,7 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
                 lines.append(f"`{i}.` **{t['team']}** {t['w']}–{t['l']} · {diff:+.1f}")
             else:
                 lines.append(f"• **{t['team']}** 0–0")
-        e = discord.Embed(title=f"{league.name} · Season {s} standings", description="\n".join(lines) or "No teams yet.", color=ORANGE, url=site or None)
+        e = discord.Embed(title=f"{league.name} · Season {s} standings", description="\n".join(lines) or "No standings yet. Games are logged when two teams play; there is no published slate.", color=ORANGE, url=site or None)
         if champ := league.season(s).get("champion"):
             e.set_footer(text=f"🏆 Champions: {champ}")
         await inter.response.send_message(embed=e)
@@ -146,12 +146,14 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
         league.maybe_refresh()
         s = season or league.current
         aw = league.season(s).get("awards", [])
-        if not aw and s == league.current and len(league.seasons()) > 1:
+        if not aw and season is None and s == league.current and len(league.seasons()) > 1:
             s = league.seasons()[-2]
             aw = league.season(s).get("awards", [])
         e = discord.Embed(title=f"Season {s} awards", color=ORANGE, url=site or None)
+        if not aw:
+            e.description = "No posted awards for this season yet."
         for a in aw:
-            e.add_field(name=a["award"], value=a.get("team") or ", ".join(a["players"]), inline=False)
+            e.add_field(name=a["award"], value=a.get("team") or ", ".join(a.get("players") or []) or "Not awarded yet", inline=False)
         await inter.response.send_message(embed=e)
 
     async def team_autocomplete(_: discord.Interaction, current: str):
@@ -590,4 +592,5 @@ def award_race(league: League) -> str:
     lines = [f"Season {season} awards are not posted. Game Score leaders:"]
     lines += [f"`{i}.` **{p['player']}** {fmt(p['gs'])} · {p['team']}" for i, p in enumerate(leaders, 1)]
     return "\n".join(lines)
+
 
