@@ -47,8 +47,7 @@ async def run() -> None:
     from . import link_requests
     link_requests.setup(tree, guild, asker, league)
     if asker.enabled:
-        log.info("@mention answers on (%s), %d admin(s), %s model %s",
-                 "everyone, %d/day each" % asker.user_cap if asker.open_chat else "admins only",
+        log.info("@mention answers on (admins only), %d admin(s), %s model %s",
                  len(asker.allowed) + len(asker.allowed_names), asker.agent.ai.provider, asker.model)
     else:
         log.info("@mention answers off (set XAI_API_KEY (or ANTHROPIC_API_KEY with AI_PROVIDER=anthropic) and ALLOWED_USERNAMES or ALLOWED_USER_IDS to turn on)")

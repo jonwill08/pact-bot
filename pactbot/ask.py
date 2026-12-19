@@ -1,5 +1,8 @@
-"""@mention handler. Anyone in the server can talk to the bot (CHAT_OPEN, with a daily limit per person);
-only the admins in ALLOWED_USERNAMES / ALLOWED_USER_IDS can make it change the site or approve changes."""
+"""@mention / reply / DM chat handler.
+
+Conversational replies are only for admins in ALLOWED_USERNAMES / ALLOWED_USER_IDS.
+CHAT_OPEN does not open chat to everyone. Slash commands stay available to all users.
+Admins can also change the site / approve changes."""
 from __future__ import annotations
 
 import logging
@@ -101,6 +104,7 @@ class Asker:
         # Discord usernames are unique, so they also work (lowercase, no @).
         self.allowed_names = {x.strip().lower().lstrip("@") for x in os.environ.get("ALLOWED_USERNAMES", "").split(",") if x.strip()}
         self.daily_cap = int(os.environ.get("MAX_DAILY_CALLS", "200"))
+        # Kept for logs / env compatibility. Public chat stays admin-only even when this is on.
         self.open_chat = os.environ.get("CHAT_OPEN", "0").strip().lower() in ("1", "true", "yes", "on")
         self.user_cap = int(os.environ.get("PER_USER_DAILY", "25") or 25)
         self.context_msgs = int(os.environ.get("CONTEXT_MESSAGES", "10") or 10)
@@ -157,18 +161,32 @@ class Asker:
         return text.strip()
 
     def _to_me(self, msg: discord.Message) -> bool:
-        """Tagged, or a Discord reply to one of the bot's messages (ping on or off)."""
+        """DM, tagged, or a Discord reply to one of the bot's messages (ping on or off)."""
+        if getattr(msg, "guild", None) is None:
+            return True
         if self.client.user in msg.mentions:
             return True
         ref = msg.reference.resolved if msg.reference else None
         return isinstance(ref, discord.Message) and ref.author == self.client.user
 
+    async def _refuse(self, msg: discord.Message) -> None:
+        now = time.time()
+        if now - self.last.get(msg.author.id, 0) < 4:
+            return
+        self.last[msg.author.id] = now
+        try:
+            await msg.reply("Chat is for league admins only. Use slash commands.", mention_author=False)
+        except discord.Forbidden:
+            log.warning("No permission to post in #%s (%s). Give the bot's role View Channel, Send Messages "
+                        "and Read Message History there.", getattr(msg.channel, "name", "?"), msg.channel.id)
+
     async def handle(self, msg: discord.Message) -> None:
         if msg.author.bot or not self._to_me(msg):
             return
         admin = self.ok(msg.author)
-        if not admin and not self.open_chat:
-            return  # admins only
+        if not admin:
+            await self._refuse(msg)
+            return
         now = time.time()
         if now - self.last.get(msg.author.id, 0) < 4:
             return
@@ -183,13 +201,7 @@ class Asker:
         if self.count >= self.daily_cap:
             await msg.reply("I'm talked out for today. Back tomorrow.", mention_author=False)
             return
-        used = self.per_user.get(msg.author.id, 0)
-        if not admin and used >= self.user_cap:
-            if used == self.user_cap:  # say it once, then go quiet
-                self.per_user[msg.author.id] = used + 1
-                await msg.reply(f"That's your {self.user_cap} for today. Catch me tomorrow.", mention_author=False)
-            return
-        self.per_user[msg.author.id] = used + 1
+        self.per_user[msg.author.id] = self.per_user.get(msg.author.id, 0) + 1
         self.count += 1
         await self.agent.ids.load()
         messages = await self._history(msg) + [{"role": "user", "content": f"{msg.author.display_name}: {question}"}]

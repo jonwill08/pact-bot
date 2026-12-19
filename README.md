@@ -118,8 +118,9 @@ tests/test_bot.py      offline tests
 ## @mention answers (Grok)
 
 Tag the bot in any channel it can see ("@PACT 2K League who leads in steals?") and it answers with Grok (xAI),
-using the league data in `data/league.json`. Only Discord users listed in `ALLOWED_USER_IDS` get answers;
-everyone else is silently ignored.
+using the league data in `data/league.json`. Only Discord users listed in `ALLOWED_USERNAMES` /
+`ALLOWED_USER_IDS` get conversational answers; everyone else gets a short refusal and no LLM reply.
+Slash commands stay available to everyone.
 
 Extra environment variables:
 
@@ -518,8 +519,9 @@ The definitions mirror the site's Streaks page (`web/src/lib/streaks.ts` in pact
 
 ## Conversation, context and memory
 
-- **Who:** only the admins for now (`CHAT_OPEN=0`, the default). Setting `CHAT_OPEN=1` would let anyone in the server
-  @ it (`PER_USER_DAILY` questions a day each). Admins (`ALLOWED_USERNAMES`: cassiusclayed, cutcarter) are the only ones who can make it propose site changes, and
+- **Who:** only the admins (`ALLOWED_USERNAMES` / `ALLOWED_USER_IDS`). `CHAT_OPEN=1` does not open chat to the
+  rest of the server. Non-admins get a short refusal and no LLM reply. Slash commands stay open to everyone.
+  Admins (`ALLOWED_USERNAMES`: cassiusclayed, cutcarter) are the only ones who can make it propose site changes, and
   only their ✅/❌ count.
 - **Context:** it sees the last `CONTEXT_MESSAGES` messages. When it needs more it calls `read_channel` itself, paging
   back (50 at a time) through this channel or another allowed one (`READ_CHANNELS`; default: names mentioning
