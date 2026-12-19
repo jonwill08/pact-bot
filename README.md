@@ -392,6 +392,44 @@ Rollback: leave `PACT_DATABASE_MOVES` unset or `0`, revert the B3 PR, and if a l
 database applied `003_database_moves.sql`, run `migrations/003_database_moves_rollback.sql`.
 GitHub remains the live writer.
 
+## My Pact authentication (local only)
+
+`migrations/004_my_pact_auth.sql` adds Discord sign-in session lookup, verified
+gamertag linking, and per-account preferences. It does not change bot startup,
+Discord login, or GitHub league writes. Do not apply it to production from this PR.
+
+Sign-in uses Supabase Auth with the Discord provider. The session Discord ID is
+read from `auth.identities` and matched only to PactBot `links.json` `by_id`
+entries. Name links, aliases, and seen accounts do not grant a website identity.
+Captain membership comes from the published season's `team_seasons.captain_player_id`
+after that verified player match. Favorite selection grants no permissions.
+
+Personal preferences live in `public.my_pact_preferences` with row-level security.
+A signed-in user can read and write only their own row. Discord IDs, `links.json`,
+and other private bot state stay out of the session payload.
+
+Frontend contract for later Codex work:
+
+```
+POST /rest/v1/rpc/my_pact_session
+POST /rest/v1/rpc/save_my_pact_preferences
+GET  /rest/v1/my_pact_preferences?select=preferences,updated_at
+```
+
+Use the Supabase anon key plus the signed-in user JWT. Do not put the service
+role or `PACT_DATABASE_URL` in the frontend.
+
+Local checks, after installing a disposable Auth stub from
+`tests/fixtures/my_pact_auth_stub.sql`:
+
+```bash
+python3 -m pytest -q tests/test_my_pact_auth.py
+```
+
+Rollback of the local schema is `migrations/004_my_pact_auth_rollback.sql`.
+It leaves bot state and the league schema in place. Hosted Supabase already
+provides Auth; do not apply the test stub there.
+
 ## Recaps and the weekly digest
 
 - When a game is approved, the bot's "Published" message includes a one-line recap

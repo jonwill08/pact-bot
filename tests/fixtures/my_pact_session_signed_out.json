@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "signed_in": false,
+  "user_id": null,
+  "linked": false,
+  "link_status": "signed_out",
+  "player_id": null,
+  "gamertag": null,
+  "display_name": null,
+  "season": null,
+  "team_id": null,
+  "roster_status": null,
+  "is_captain": false,
+  "captain_team_id": null,
+  "captain_team_name": null,
+  "preferences": {
+    "favorite_player_id": null,
+    "favorite_team_id": null,
+    "default_season": null,
+    "sections": {
+      "logs": true,
+      "ranks": true,
+      "contracts": true
+    }
+  },
+  "preferences_updated_at": null
+}
