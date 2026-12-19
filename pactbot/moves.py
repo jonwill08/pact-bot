@@ -451,8 +451,13 @@ def _count(rows, test) -> int:
     return sum(1 for r in rows if active(r) and test(str(r[2] or "").lower()))
 
 
+def _counts_against_budget(t: dict, row: list, captain: str | None) -> bool:
+    return (active(row) and norm(row[1]) != norm(captain)
+            and norm(row[1]) not in t.get("_confirmed_benches", ()))
+
+
 def tokens_used(t: dict, captain: str | None = None) -> int:
-    return sum(years_of(r) for r in t.get("rows", []) if active(r) and norm(r[1]) != norm(captain))
+    return sum(years_of(r) for r in t.get("rows", []) if _counts_against_budget(t, r, captain))
 
 
 def limits(t: dict, captain: str | None) -> dict:
@@ -463,7 +468,7 @@ def limits(t: dict, captain: str | None) -> dict:
             "starters": _count(rows, lambda d: "guaranteed starter" in d),
             "ntc": _count(rows, lambda d: "ntc" in d or "no-trade" in d),
             "team_options": _count(rows, lambda d: "team option" in d and "exercised" not in d),
-            "players": sum(1 for r in rows if active(r) and norm(r[1]) != norm(captain))}
+            "players": sum(1 for r in rows if _counts_against_budget(t, r, captain))}
 
 
 def warnings(mv: dict, m: dict, league_raw: dict | None = None, today: dt.date | None = None) -> list[str]:
