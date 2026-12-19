@@ -11,6 +11,7 @@
   "team_id": null,
   "roster_status": null,
   "is_captain": false,
+  "is_admin": false,
   "captain_team_id": null,
   "captain_team_name": null,
   "preferences": {

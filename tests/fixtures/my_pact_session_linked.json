@@ -10,6 +10,7 @@
   "team_id": "t1",
   "roster_status": "roster",
   "is_captain": true,
+  "is_admin": false,
   "captain_team_id": "t1",
   "captain_team_name": "Demo",
   "preferences": {
