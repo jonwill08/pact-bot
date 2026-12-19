@@ -1,10 +1,10 @@
--- Free agents can post a build, positions, and a preferred role.
--- Public reads return only posts for players who are still available.
+-- Any verified player can post a build, positions, and a preferred role.
+-- Public reads return posts for the current published season.
 -- Apply after 002, 004, and 005. Do not apply this file to production from this PR.
 
 BEGIN;
 
-CREATE TABLE IF NOT EXISTS pact_private.free_agent_posts (
+CREATE TABLE IF NOT EXISTS pact_private.player_posts (
     season text NOT NULL REFERENCES pact_private.seasons (season),
     player_id text NOT NULL REFERENCES pact_private.players (player_id),
     build text NOT NULL DEFAULT '' CHECK (length(build) <= 60 AND build = btrim(build) AND build !~ '[[:cntrl:]]'),
@@ -19,10 +19,10 @@ CREATE TABLE IF NOT EXISTS pact_private.free_agent_posts (
     CHECK (build <> '' OR role <> '' OR note <> '' OR cardinality(positions) > 0)
 );
 
-ALTER TABLE pact_private.free_agent_posts ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON pact_private.free_agent_posts FROM PUBLIC, anon, authenticated, service_role;
+ALTER TABLE pact_private.player_posts ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON pact_private.player_posts FROM PUBLIC, anon, authenticated, service_role;
 
-CREATE OR REPLACE FUNCTION pact_private.free_agent_player_id(p_gamertag text)
+CREATE OR REPLACE FUNCTION pact_private.player_post_player_id(p_gamertag text)
 RETURNS text
 LANGUAGE sql
 STABLE
@@ -31,14 +31,11 @@ SET search_path = ''
 AS $$
     SELECT p.player_id
     FROM pact_private.players p
-    JOIN pact_private.availability a ON a.player_id = p.player_id
-    WHERE a.season = pact_private.my_pact_current_season()
-      AND a.status = 'available'
-      AND lower(p.gamertag) = lower(p_gamertag)
+    WHERE lower(p.gamertag) = lower(p_gamertag)
     LIMIT 1;
 $$;
 
-CREATE OR REPLACE FUNCTION public.free_agent_posts()
+CREATE OR REPLACE FUNCTION public.player_posts()
 RETURNS jsonb
 LANGUAGE sql
 STABLE
@@ -53,14 +50,12 @@ AS $$
         'note', f.note,
         'updated_at', f.updated_at
     ) ORDER BY p.gamertag), '[]'::jsonb)
-    FROM pact_private.free_agent_posts f
+    FROM pact_private.player_posts f
     JOIN pact_private.players p ON p.player_id = f.player_id
-    JOIN pact_private.availability a
-      ON a.season = f.season AND a.player_id = f.player_id AND a.status = 'available'
     WHERE f.season = pact_private.my_pact_current_season();
 $$;
 
-CREATE OR REPLACE FUNCTION public.save_free_agent_post(p_build text, p_positions text[], p_role text, p_note text)
+CREATE OR REPLACE FUNCTION public.save_player_post(p_build text, p_positions text[], p_role text, p_note text)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -86,9 +81,9 @@ BEGIN
     IF season IS NULL THEN
         RAISE EXCEPTION 'No published season';
     END IF;
-    pid := pact_private.free_agent_player_id(tag);
+    pid := pact_private.player_post_player_id(tag);
     IF pid IS NULL THEN
-        RAISE EXCEPTION 'Only a current free agent can post';
+        RAISE EXCEPTION 'This gamertag is not on the league player list';
     END IF;
     IF length(build) > 60 OR length(role) > 60 OR length(note) > 280
        OR build ~ '[[:cntrl:]]' OR role ~ '[[:cntrl:]]' OR note ~ '[[:cntrl:]]' THEN
@@ -101,10 +96,10 @@ BEGIN
       INTO positions
       FROM (SELECT DISTINCT unnest(positions) AS pos) cleaned;
     IF build = '' AND role = '' AND note = '' AND cardinality(positions) = 0 THEN
-        DELETE FROM pact_private.free_agent_posts WHERE season = season AND player_id = pid;
-        RETURN '[]'::jsonb;
+        DELETE FROM pact_private.player_posts WHERE season = season AND player_id = pid;
+        RETURN public.player_posts();
     END IF;
-    INSERT INTO pact_private.free_agent_posts (season, player_id, build, positions, role, note, updated_at)
+    INSERT INTO pact_private.player_posts (season, player_id, build, positions, role, note, updated_at)
     VALUES (season, pid, build, positions, role, note, now())
     ON CONFLICT (season, player_id) DO UPDATE
        SET build = EXCLUDED.build,
@@ -112,14 +107,14 @@ BEGIN
            role = EXCLUDED.role,
            note = EXCLUDED.note,
            updated_at = now();
-    RETURN public.free_agent_posts();
+    RETURN public.player_posts();
 END;
 $$;
 
-REVOKE ALL ON FUNCTION pact_private.free_agent_player_id(text) FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION public.free_agent_posts() FROM PUBLIC, anon, authenticated, service_role;
-REVOKE ALL ON FUNCTION public.save_free_agent_post(text, text[], text, text) FROM PUBLIC, anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.free_agent_posts() TO anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.save_free_agent_post(text, text[], text, text) TO authenticated;
+REVOKE ALL ON FUNCTION pact_private.player_post_player_id(text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.player_posts() FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.save_player_post(text, text[], text, text) FROM PUBLIC, anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.player_posts() TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.save_player_post(text, text[], text, text) TO authenticated;
 
 COMMIT;
