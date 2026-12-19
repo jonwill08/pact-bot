@@ -517,6 +517,10 @@ async def apply_moves(agent, change: dict, approver: str):
             raise
         url = ((put or {}).get("commit") or {}).get("html_url") or ""
         res.committed = True
+        commit_sha = ((put or {}).get("commit") or {}).get("sha")
+        if commit_sha:
+            res.editorial_event = {"season": "s" + str(getattr(agent.league, "recording", "4")),
+                                   "moves": [dict(tx, id=f"{commit_sha}:{i}") for i, tx in enumerate(added)]}
         st.data, st.at, st.missing = m, time.time(), False
         agent.moves_live = (time.time(), m)
         lines = [f"✅ Saved by {approver}:"] + [f"- {M.describe(x)}" for x in a["moves"] if x not in skipped]

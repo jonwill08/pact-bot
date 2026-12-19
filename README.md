@@ -440,6 +440,28 @@ Rollback of the local schema is `migrations/004_my_pact_auth_rollback.sql`.
 It leaves bot state and the league schema in place. Hosted Supabase already
 provides Auth; do not apply the test stub there.
 
+## Editorial columns (Pact Network Phase 2)
+
+PactBot drafts journalist columns from verified facts after a confirmed game or
+transaction, or when an admin runs `/editorial-generate`. The React app never
+holds AI keys. Code writes factual paragraphs; the model adds labeled commentary, which still requires human review. Drafts land in `pact_private.editorial_articles` as `review`.
+`EDITORIAL_AUTO_PUBLISH` is reserved for a future reviewed policy; generation always stores review drafts. `EDITORIAL_AUTO_GENERATE` defaults off and also requires the database setting auto_generate to be enabled. Manual generation reads current published Season 4 league data; bundled samples are for local preview only.
+
+Migration `008_editorial_articles.sql` was tested on disposable Postgres only.
+Do not apply it to production project `feysahzjwqfyeaqbvojo` from this PR.
+
+Local checks:
+
+```bash
+python3 -m pytest -q tests/test_editorial.py tests/test_editorial_schema.py
+```
+
+To rehearse: apply 008 to a non-production database first, review
+the Season 4 sample drafts, then set `EDITORIAL_AUTO_GENERATE=0` and
+`EDITORIAL_AUTO_PUBLISH=0` until an admin has published through My Pact or
+`/editorial-publish`. Optional site generate button needs `SITE_URL` (or `LEAGUE_DATA_URL`), `PACT_SUPABASE_URL`,
+`PACT_PUBLISHABLE_KEY`, and `VITE_PACT_BOT_URL` on the site pointing at the bot.
+
 ## Recaps and the weekly digest
 
 - When a game is approved, the bot's "Published" message includes a one-line recap
