@@ -110,7 +110,7 @@ class Identity:
     def __init__(self, agent, league):
         self.agent = agent      # get_state / put_state (private state repo, see state.py)
         self.league = league
-        self.links: dict = {"by_id": {}, "by_name": {}, "seen": {}}
+        self.links: dict = {"by_id": {}, "by_name": {}, "seen": {}, "verified_by_id": {}}
         self.loaded_at = 0.0
         self.dirty = False
         self.flushed_at = 0.0
@@ -125,7 +125,8 @@ class Identity:
             return False
         if isinstance(data, dict) and ("by_id" in data or "by_name" in data or "seen" in data):
             seen = {**data.get("seen", {}), **(self.links.get("seen", {}) if self.dirty else {})}
-            self.links = {"by_id": data.get("by_id", {}), "by_name": data.get("by_name", {}), "seen": seen}
+            self.links = {"by_id": data.get("by_id", {}), "by_name": data.get("by_name", {}), "seen": seen,
+                          "verified_by_id": data.get("verified_by_id", {})}
         self.loaded_at = time.time()
         return True
 
@@ -181,7 +182,7 @@ class Identity:
     def label(self, user) -> str:
         return label(getattr(user, "display_name", None) or getattr(user, "name", "?"), self.gamertag(user))
 
-    async def link(self, user, name: str, gamertag: str) -> str:
+    async def link(self, user, name: str, gamertag: str, *, verified: bool = False) -> str:
         """Save a link. `user` is the Discord account if we found it, else link by the name given."""
         tag = self.league.resolve(gamertag or "")
         if not tag:
@@ -189,7 +190,13 @@ class Identity:
         if not await self.load(force=True):
             return UNAVAILABLE
         if user is not None:
-            self.links["by_id"][str(user.id)] = tag
+            uid = str(user.id)
+            self.links["by_id"][uid] = tag
+            approvals = self.links.setdefault("verified_by_id", {})
+            if verified:
+                approvals[uid] = tag
+            elif approvals.get(uid) != tag:
+                approvals.pop(uid, None)
             self.links.setdefault("seen", {})[tag] = {"id": user.id, "name": getattr(user, "display_name", None) or name}
             for n in names_of(user):
                 self.links["by_name"][n] = tag
@@ -198,7 +205,7 @@ class Identity:
             self.links["by_name"][name.strip().lstrip("@")] = tag
             who = name.strip().lstrip("@")
         ok = await self.agent.put_state(PATH, self.links, "PactBot who's who")
-        return f"Linked {who} → {tag}." + ("" if ok else " (Couldn't save it, so it only lasts until the next restart.)")
+        return f"Linked {who} → {tag}." + (" My Pact identity confirmed." if verified and user is not None and ok else "") + ("" if ok else " (Couldn't save it, so it only lasts until the next restart.)")
 
     async def unlink(self, user, name: str) -> str:
         if not await self.load(force=True):
@@ -206,6 +213,8 @@ class Identity:
         hit = False
         if user is not None:
             old = self.links["by_id"].pop(str(user.id), None)
+            verified_old = self.links.setdefault("verified_by_id", {}).pop(str(user.id), None)
+            hit = hit or bool(verified_old)
             for t, v in list(self.links.get("seen", {}).items()):
                 if v.get("id") == user.id:
                     self.links["seen"].pop(t)
@@ -233,3 +242,4 @@ class Identity:
             if norm(name) != norm(tag):
                 by_tag.setdefault(tag, []).append(name)
         return "; ".join(f"{tag} = {', '.join(sorted(set(ns), key=str.lower))}" for tag, ns in sorted(by_tag.items(), key=lambda kv: kv[0].lower())) or "(none yet)"
+

@@ -36,6 +36,7 @@ DISCORD_PLAYER = "synthetic-discord-player"
 DISCORD_NAME_ONLY = "synthetic-discord-name-only"
 DISCORD_UNLINKED = "synthetic-discord-unlinked"
 PRIVATE_MARKERS = (
+    "verified_by_id",
     DISCORD_CAPTAIN, DISCORD_PLAYER, DISCORD_NAME_ONLY, DISCORD_UNLINKED,
     "synthetic-link-1", "by_id", "by_name",
 )
@@ -79,6 +80,7 @@ async def seed_links(conn):
             DISCORD_CAPTAIN: "DemoGuard",
             DISCORD_PLAYER: "DemoWing",
         },
+        "verified_by_id": {DISCORD_CAPTAIN: "DemoGuard", DISCORD_PLAYER: "DemoWing"},
         "by_name": {
             "Demo Guard": "DemoGuard",
         },
@@ -210,6 +212,25 @@ async def exercise(uri):
         assert unlinked["link_status"] == "unlinked"
         assert unlinked["gamertag"] is None
 
+        await as_user(conn, USER_CAPTAIN)
+        try:
+            cur = await conn.execute("SELECT public.save_my_pact_preferences(%s::jsonb)",
+                                     (json.dumps({"sections": {"logs": False}}),))
+            patched = (await cur.fetchone())[0]["preferences"]
+        finally:
+            await conn.execute("RESET ROLE")
+        assert patched["favorite_player_id"] == LINKED["preferences"]["favorite_player_id"]
+        assert patched["sections"] == {"logs": False, "ranks": False, "contracts": True}
+
+        await conn.execute("INSERT INTO pact_private.identity_links(player_id, discord_id) VALUES ('p1', %s)",
+                           (DISCORD_CAPTAIN,))
+        await conn.execute("UPDATE pact_private.bot_state SET payload = payload #- %s::text[] WHERE name='links.json'",
+                           (["verified_by_id", DISCORD_CAPTAIN],))
+        revoked = await session_for(conn, USER_CAPTAIN)
+        assert revoked["link_status"] == "unlinked"
+        assert revoked["is_captain"] is False
+        await seed_links(conn)
+
         await permission_checks(conn)
 
         await conn.execute(MIG_004_DOWN)
@@ -328,6 +349,8 @@ async def unverified_cases(uri):
             "UPDATE pact_private.bot_state SET payload = jsonb_set(payload, '{by_id," + DISCORD_CAPTAIN + "}', '\"MysteryWing\"') "
             "WHERE name = 'links.json'"
         )
+        await conn.execute("UPDATE pact_private.bot_state SET payload = jsonb_set(payload, %s::text[], to_jsonb(%s::text)) WHERE name='links.json'",
+                           (["verified_by_id", DISCORD_CAPTAIN], "MysteryWing"))
         captain = await session_for(conn, USER_CAPTAIN)
         assert captain["link_status"] == "unverified"
         assert captain["linked"] is False
@@ -408,6 +431,7 @@ async def seed_links_for_import(conn):
             DISCORD_CAPTAIN: "DemoCap",
             DISCORD_PLAYER: "DemoGuard",
         },
+        "verified_by_id": {DISCORD_CAPTAIN: "DemoCap", DISCORD_PLAYER: "DemoGuard"},
         "by_name": {"Demo Guard": "DemoCap"},
         "seen": {},
     }
@@ -423,3 +447,4 @@ def test_preference_helper_matches_public_shape():
         normalize_preferences({"theme": "dark"})
     public_session(SIGNED_OUT)
     UUID(USER_CAPTAIN)
+

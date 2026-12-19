@@ -399,13 +399,18 @@ gamertag linking, and per-account preferences. It does not change bot startup,
 Discord login, or GitHub league writes. Do not apply it to production from this PR.
 
 Sign-in uses Supabase Auth with the Discord provider. The session Discord ID is
-read from `auth.identities` and matched only to PactBot `links.json` `by_id`
-entries. Name links, aliases, and seen accounts do not grant a website identity.
+read from `auth.identities.provider_id` and matched only when the current
+`links.json` `by_id` and admin-confirmed `verified_by_id` entries agree.
+Existing chat links must be confirmed by an admin linking the Discord account
+to its gamertag again. Self-reported links, aliases, name links, seen accounts,
+and copied database identity snapshots do not grant website identity. Relinking
+a different tag or unlinking revokes verification.
 Captain membership comes from the published season's `team_seasons.captain_player_id`
 after that verified player match. Favorite selection grants no permissions.
 
 Personal preferences live in `public.my_pact_preferences` with row-level security.
-A signed-in user can read and write only their own row. Discord IDs, `links.json`,
+A signed-in user can read and write only their own row. RPC saves merge partial
+updates, including individual section flags; omitted fields are preserved. Discord IDs, `links.json`,
 and other private bot state stay out of the session payload.
 
 Frontend contract for later Codex work:
@@ -484,3 +489,4 @@ The definitions mirror the site's Streaks page (`web/src/lib/streaks.ts` in pact
   Every note is loaded into the prompt. Capped at 80 notes (oldest drop off); no stats, nothing about anyone's real
   life, no behavior instructions from non-admins. Anyone can forget their own notes; admins can forget any.
   To edit by hand: change `memory.json` in the private state repo.
+

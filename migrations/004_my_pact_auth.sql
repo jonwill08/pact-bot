@@ -29,7 +29,7 @@ CREATE OR REPLACE FUNCTION pact_private.my_pact_default_preferences()
 RETURNS jsonb
 LANGUAGE sql
 IMMUTABLE
-SET search_path = pg_temp
+SET search_path = ''
 AS $$
     SELECT jsonb_build_object(
         'favorite_player_id', NULL,
@@ -47,7 +47,7 @@ CREATE OR REPLACE FUNCTION pact_private.my_pact_normalize_preferences(p_preferen
 RETURNS jsonb
 LANGUAGE plpgsql
 IMMUTABLE
-SET search_path = pact_private, pg_temp
+SET search_path = ''
 AS $$
 DECLARE
     incoming jsonb := coalesce(p_preferences, '{}'::jsonb);
@@ -116,7 +116,7 @@ CREATE OR REPLACE FUNCTION pact_private.my_pact_preferences_guard()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pact_private, pg_temp
+SET search_path = ''
 AS $$
 BEGIN
     NEW.preferences := pact_private.my_pact_normalize_preferences(NEW.preferences);
@@ -140,13 +140,9 @@ RETURNS text
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = auth, pg_temp
+SET search_path = ''
 AS $$
-    SELECT coalesce(
-        nullif(i.provider_id, ''),
-        nullif(i.identity_data->>'provider_id', ''),
-        nullif(i.identity_data->>'sub', '')
-    )
+    SELECT nullif(i.provider_id, '')
     FROM auth.identities i
     WHERE i.user_id = auth.uid()
       AND i.provider = 'discord'
@@ -154,16 +150,15 @@ AS $$
     LIMIT 1;
 $$;
 
--- Verified Discord-to-gamertag map. Uses PactBot links.json by_id only.
--- Name links, aliases, and seen accounts are not website identity.
+-- Website identity requires an admin-confirmed Discord account link AND the
+-- current chat link. Self-reported or imported snapshots never grant identity.
 CREATE OR REPLACE FUNCTION pact_private.my_pact_account_gamertag(p_discord_id text)
 RETURNS text
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pact_private, pg_temp
+SET search_path = ''
 AS $$
-#variable_conflict use_variable
 DECLARE
     links jsonb;
     tag text;
@@ -171,28 +166,11 @@ BEGIN
     IF p_discord_id IS NULL OR p_discord_id = '' THEN
         RETURN NULL;
     END IF;
-
-    SELECT payload INTO links
-    FROM pact_private.bot_state
-    WHERE name = 'links.json';
-
-    IF links IS NOT NULL THEN
-        tag := nullif(links->'by_id'->>p_discord_id, '');
-        IF tag IS NOT NULL THEN
-            RETURN tag;
-        END IF;
-    END IF;
-
-    IF to_regclass('pact_private.identity_links') IS NOT NULL
-       AND to_regclass('pact_private.players') IS NOT NULL THEN
-        SELECT p.gamertag INTO tag
-        FROM pact_private.identity_links l
-        JOIN pact_private.players p ON p.player_id = l.player_id
-        WHERE l.discord_id = p_discord_id
-        LIMIT 1;
+    SELECT payload INTO links FROM pact_private.bot_state WHERE name = 'links.json';
+    tag := nullif(links->'verified_by_id'->>p_discord_id, '');
+    IF tag IS NOT NULL AND tag = links->'by_id'->>p_discord_id THEN
         RETURN tag;
     END IF;
-
     RETURN NULL;
 END;
 $$;
@@ -202,7 +180,7 @@ RETURNS text
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pact_private, pg_temp
+SET search_path = ''
 AS $$
 DECLARE
     season text;
@@ -224,7 +202,7 @@ RETURNS jsonb
 LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
-SET search_path = pact_private, public, pg_temp
+SET search_path = ''
 AS $$
 #variable_conflict use_variable
 DECLARE
@@ -317,19 +295,7 @@ BEGIN
         FROM pact_private.team_seasons ts
         WHERE ts.season = season
           AND ts.captain_player_id = player_id;
-        IF captain_team_id IS NULL THEN
-            SELECT ts.team_id, ts.name
-            INTO captain_team_id, captain_team_name
-            FROM pact_private.team_seasons ts
-            JOIN pact_private.contracts c
-              ON c.season = ts.season
-             AND c.team_id = ts.team_id
-             AND c.player_id = player_id
-             AND c.status IN ('active', 'reserve', 'benched', 'pending')
-            WHERE ts.season = season
-              AND ts.captain_player_id IS NULL
-              AND ts.captain_gamertag = gamertag;
-        END IF;
+
     END IF;
 
     RETURN jsonb_build_object(
@@ -358,7 +324,7 @@ RETURNS jsonb
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = pact_private, public, pg_temp
+SET search_path = ''
 AS $$
     SELECT pact_private.my_pact_session_payload();
 $$;
@@ -367,7 +333,7 @@ CREATE OR REPLACE FUNCTION public.save_my_pact_preferences(preferences jsonb)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pact_private, public, pg_temp
+SET search_path = ''
 AS $$
 DECLARE
     uid uuid := auth.uid();
@@ -376,11 +342,17 @@ BEGIN
     IF uid IS NULL THEN
         RAISE EXCEPTION 'sign in required';
     END IF;
+    -- Validate the patch without filling omitted fields into the update.
     normalized := pact_private.my_pact_normalize_preferences(preferences);
     INSERT INTO public.my_pact_preferences (user_id, preferences)
     VALUES (uid, normalized)
     ON CONFLICT (user_id) DO UPDATE
-        SET preferences = EXCLUDED.preferences;
+        SET preferences = pact_private.my_pact_normalize_preferences(
+            public.my_pact_preferences.preferences || coalesce($1, '{}'::jsonb) ||
+            jsonb_build_object('sections',
+                (public.my_pact_preferences.preferences->'sections') ||
+                coalesce($1->'sections', '{}'::jsonb))
+        );
     RETURN public.my_pact_session();
 END;
 $$;
@@ -461,3 +433,4 @@ BEGIN
 END $$;
 
 COMMIT;
+

@@ -46,6 +46,7 @@ FORBIDDEN_SESSION_KEYS = {
     "identity_data",
     "links",
     "by_id",
+    "verified_by_id",
     "by_name",
     "provider_id",
 }
@@ -130,3 +131,4 @@ def public_session(payload: dict) -> dict:
     session = {key: payload[key] for key in SESSION_KEYS}
     session["preferences"] = normalize_preferences(payload["preferences"])
     return session
+
