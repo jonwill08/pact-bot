@@ -1,5 +1,6 @@
 """Season 4 launch gates: automation stays off; first game is disposable; live GM rankings stay paused."""
 import asyncio
+import inspect
 import os
 from pathlib import Path
 
@@ -29,6 +30,11 @@ def test_public_chat_defaults_closed(monkeypatch):
     monkeypatch.delenv("CHAT_OPEN", raising=False)
     open_chat = os.environ.get("CHAT_OPEN", "0").strip().lower() in ("1", "true", "yes", "on")
     assert open_chat is False
+    from pactbot.ask import Asker
+    body = inspect.getsource(Asker.handle)
+    assert "if not admin" in body
+    assert "_refuse" in body
+    assert "open_chat" not in body
 
 
 def test_digest_and_flags_in_example_stay_off():
