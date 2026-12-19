@@ -1,5 +1,6 @@
 """B2 dry-run import and rule fixtures. Disposable local Postgres only."""
 import json
+import shutil
 from pathlib import Path
 
 import psycopg
@@ -118,3 +119,26 @@ def test_source_view_lists_eight_teams_and_options():
     champ = next(t for t in view["teams"] if t["name"] == "Team Champ")
     assert champ["options"]
     assert view["free_agents"]
+
+
+def test_returning_deal_text_stays_pending(tmp_path):
+    from pactbot.league_import import build_facts
+
+    source = tmp_path / "source"
+    shutil.copytree(SOURCE, source)
+    moves_path = source / "league_moves.json"
+    moves = json.loads(moves_path.read_text())
+    for sheet in moves["CONTRACTS4"]:
+        for row in sheet["rows"]:
+            if row[1] == "Returner":
+                row[2] = "1 yr (back from retirement)"
+                row[5] = "Returned to the roster."
+    moves_path.write_text(json.dumps(moves))
+    facts = build_facts(source, SYNTHETIC_REV)
+    row = next(
+        contract
+        for team in facts["teams"]
+        for contract in team["contracts"]
+        if contract["gamertag"] == "Returner"
+    )
+    assert "pending_resign" in row["unresolved"]

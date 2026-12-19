@@ -11,7 +11,6 @@ import datetime as dt
 import hashlib
 import json
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -25,6 +24,7 @@ from pactbot.league_rules import (
     evaluate_league,
     is_no_trade,
     is_reserve,
+    is_returning_expired,
     is_starter,
     option_exercised,
     option_kind,
@@ -285,7 +285,7 @@ def build_facts(source_dir: Path, source_rev: str) -> dict:
             if option_exercised(deal) or "option year" in str(row[5] or "").lower():
                 flags.append("pending_prior_option")
             note = str(row[5] or "")
-            if re.search(r"deal ended|back on a|signed back|back from|after his .* ended", note.lower()):
+            if is_returning_expired(note, deal):
                 flags.append("pending_resign")
             reserve = is_reserve(deal)
             contracts.append({
