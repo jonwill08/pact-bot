@@ -83,6 +83,8 @@ async def run() -> None:
     find_missing.setup(tree, league, guild, asker)
     from . import editorial_commands
     editorial_commands.setup(tree, guild)
+    from . import graphic_commands
+    graphic_commands.setup(tree, league, guild)
 
     @tree.command(name="digest", description="Preview this week's league digest (only you see it)", guild=guild)
     async def digest_cmd(interaction: discord.Interaction):

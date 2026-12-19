@@ -91,6 +91,7 @@ pactbot/mcp_server.py  the MCP connector
 pactbot/main.py        starts both
 pactbot/moves.py       league_moves.json: applying moves, duplicates, warnings (no Discord code; unit tested)
 pactbot/transactions.py  #transactions watcher, proposals, ✅ commits, /backfill-transactions
+pactbot/graphics/      broadcast cards (Pillow). /graphic preview; GRAPHICS_ANNOUNCE defaults off
 data/league.json       the league's data: seasons, games, standings, awards, draft, rosters
 tests/test_bot.py      offline tests
 ```
@@ -461,6 +462,18 @@ the Season 4 sample drafts, then set `EDITORIAL_AUTO_GENERATE=0` and
 `EDITORIAL_AUTO_PUBLISH=0` until an admin has published through My Pact or
 `/editorial-publish`. Optional site generate button needs `SITE_URL` (or `LEAGUE_DATA_URL`), `PACT_SUPABASE_URL`,
 `PACT_PUBLISHABLE_KEY`, and `VITE_PACT_BOT_URL` on the site pointing at the bot.
+
+## Broadcast graphics
+
+Pillow renders original Pact Network cards (1080×1350 Discord, 1200×630 web preview)
+from verified box scores, confirmed transactions, and the existing power-ranking /
+award-race math. `/graphic` is admin-only and ephemeral. Approved game and
+transaction announcements can attach an image when `GRAPHICS_ANNOUNCE=1`; that
+flag defaults off. Render failures keep the existing text. Backfill proposals
+(`header=Backfill`) never auto-post graphics. Duplicate keys are stored in
+private state `graphics_announced.json`.
+
+Hosting cost: none beyond the existing bot process (Pillow is in-process; no extra service).
 
 ## Recaps and the weekly digest
 
