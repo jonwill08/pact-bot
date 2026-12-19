@@ -340,7 +340,10 @@ historical moves, so the importer records each transaction as already applied an
 replay it. A second import of the same pin does not add rows or raise the revision.
 
 The importer refuses any database host other than `127.0.0.1` or `localhost`, and it refuses
-the configured `PACT_DATABASE_URL`. It does not change GitHub league writes.
+the configured `PACT_DATABASE_URL`. A production import stays closed unless the owner opens
+it with both `--allow-production-import` and `PACT_ALLOW_PRODUCTION_IMPORT=1`, and even then
+only the allowlisted production database host is accepted. That opened path still does not
+switch GitHub league writes, and it refuses `--apply-migrations`.
 
 Unmatched identities stay unverified. Aliases are matched before a rookie check. Award
 eligibility uses every season in the pinned site awards. Caps are 12 plus titles. Roster
@@ -360,7 +363,7 @@ python3 -m pactbot.league_import \
 ```
 
 Rollback is to drop the local database, or run `migrations/002_league_schema_rollback.sql`.
-Do not apply this import to production.
+Do not apply this import to production until the owner opens the reviewed production path.
 
 ## Database-backed moves (disabled switch)
 
