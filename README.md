@@ -289,6 +289,49 @@ is optional. Keep existing GITHUB_REPO and GITHUB_TOKEN for league writes.
    Plan removal of historical public copies separately. Never roll back to public storage.
 
 This change covers bot state only. League transactions and game results still use GitHub.
+
+## League schema and public read contract (local only)
+
+`migrations/002_league_schema.sql` adds private league tables beside `pact_private.bot_state`.
+It does not change bot startup, Discord login, or GitHub league writes. Do not apply it to
+production from this PR. Use a disposable local Postgres database and the synthetic fixtures
+in `tests/fixtures/league_snapshot_s4.json` and `tests/fixtures/league_revision_s4.json`.
+
+Private tables hold stable player IDs, aliases, identity links, teams by season, captains,
+contracts, roster and bench status, availability, moves with unique proposal IDs, applied IDs,
+unresolved flags, season revision and an outbox. Raw records, channel IDs, approval notes,
+identity mappings and memory stay private.
+
+Public read-only projection, after ChatGPT confirms the interface and before any rollout:
+
+```
+GET /rest/v1/league_snapshots?season=eq.s4&select=*
+```
+
+That returns a single-row array. `select=*` is safe because the table has only permitted
+columns: `schema_version`, `season`, `revision`, `updated_at`, `teams`, `contracts`,
+`free_agents`, `transactions`. Unknown values are JSON `null`. One snapshot per published season.
+
+Realtime invalidation uses a small public signal, not the snapshot body:
+
+```
+GET /rest/v1/league_revisions?season=eq.s4&select=season,revision,updated_at
+```
+
+Subscribe to `league_revisions`, then fetch the snapshot when `revision` increases. Browser
+roles `anon` and `authenticated` may SELECT those two tables only. They cannot write league
+data or read `pact_private`. Do not put elevated database credentials in the frontend.
+
+Local checks:
+
+```bash
+python3 -m pytest -q tests/test_league_schema.py
+python3 -m pytest -q tests
+```
+
+Rollback of the local schema is `migrations/002_league_schema_rollback.sql`. It leaves
+`001_bot_state.sql` in place.
+
 ## Recaps and the weekly digest
 
 - When a game is approved, the bot's "Published" message includes a one-line recap
