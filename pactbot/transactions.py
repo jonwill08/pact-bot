@@ -265,6 +265,19 @@ class Store:
     async def get(self, force: bool = False) -> dict | None:
         if not force and self.data is not None and time.time() - self.at < 120:
             return self.data
+        from .league_moves_db import (
+            LeagueMoveError,
+            database_moves_enabled,
+            league_database_url,
+            load_sheet,
+        )
+        if database_moves_enabled():
+            try:
+                self.data = await load_sheet(league_database_url())
+                self.sha, self.at, self.missing = "database", time.time(), self.data is None
+            except (LeagueMoveError, Exception):
+                log.exception("couldn't read the league database sheet")
+            return self.data
         if not self.agent.gh_token:
             return self.data
         try:
@@ -422,7 +435,8 @@ async def post_proposal(agent, moves: list[dict], warns: list[list[str]], *, rep
 
 async def propose_moves(agent, raw_moves: list[dict], msg, by: str, text: str = "", turn=None) -> str:
     """Chat-tool path: one proposal replying to the admin's message. Returns the tool result for the model."""
-    if not agent.gh_token:
+    from .league_moves_db import database_moves_enabled
+    if not database_moves_enabled() and not agent.gh_token:
         return "Site updates aren't set up (no GITHUB_TOKEN)."
     m = await _store(agent).get()
     moves, warns = prepare(agent, raw_moves, m)
@@ -437,6 +451,9 @@ async def propose_moves(agent, raw_moves: list[dict], msg, by: str, text: str = 
 # ---------------------------------------------------------------- applying (called from Agent.apply on ✅)
 
 async def apply_moves(agent, change: dict, approver: str):
+    from .league_moves_db import apply_database_moves, database_moves_enabled
+    if database_moves_enabled():
+        return await apply_database_moves(agent, change, approver)
     from .agent import ApplyResult
     res = ApplyResult("")
     a = change.get("args") or {}
@@ -606,7 +623,8 @@ class Watcher:
         return moves, warns, text, author
 
     async def handle_post(self, msg) -> int:
-        if not self.agent.gh_token:
+        from .league_moves_db import database_moves_enabled
+        if not database_moves_enabled() and not self.agent.gh_token:
             return 0
         got = await self.read_post(msg)
         self.seen.add(msg.id)
@@ -778,7 +796,8 @@ def setup(tree, guild, watcher: Watcher) -> None:
         if running["on"]:
             await inter.response.send_message("A backfill is already running.", ephemeral=True)
             return
-        if inter.guild is None or not watcher.agent.gh_token:
+        from .league_moves_db import database_moves_enabled
+        if inter.guild is None or (not database_moves_enabled() and not watcher.agent.gh_token):
             await inter.response.send_message("Run this in the league server (and GITHUB_TOKEN must be set).", ephemeral=True)
             return
         ch = find_tx_channel(inter.guild)
