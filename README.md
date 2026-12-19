@@ -272,35 +272,23 @@ an approved signing takes that player off the list.
 
 ## Private state
 
-Pending approvals (`pending.json`), memory (`memory.json`), the who's-who links (`links.json`), the digest marker
-(`digest.json`) and transaction dedup (`tx_applied.json`, `tx_seen.json`) live in a **separate private GitHub repo**
-with its own token. They are never written to the public site repo.
+PactBot uses one server-only Railway variable, PACT_DATABASE_URL. Use a Supabase Postgres
+connection URI with SSL and a URL-encoded password. Keep the private schema out of exposed
+API schemas. Never put this URI in the frontend, GitHub, logs or chat. ADMIN_ALERT_CHANNEL_ID
+is optional. Keep existing GITHUB_REPO and GITHUB_TOKEN for league writes.
 
-| Variable | What it is |
-|---|---|
-| `STATE_REPO` | `owner/name` of a private repo used only for bot state. Must not be `GITHUB_REPO` |
-| `STATE_TOKEN` | Fine-grained token with Contents read/write on `STATE_REPO` only. No fallback to `GITHUB_TOKEN` |
-| `STATE_BRANCH` | Branch holding the files. Default `main`. It must already exist; the bot never creates it |
-| `ADMIN_ALERT_CHANNEL_ID` | Optional channel for redacted storage alerts (failure kind, file name, HTTP status only) |
+1. Apply migrations/001_bot_state.sql as the database owner. For a dedicated bot login grant
+   USAGE on pact_private and SELECT, INSERT, UPDATE on pact_private.bot_state only.
+2. Pause writers. Back up pending.json, memory.json, links.json, digest.json, tx_applied.json
+   and tx_seen.json to a private folder outside the checkout. For a confirmed never-used key,
+   explicitly supply an empty JSON object. Never substitute an empty object for a failed read.
+3. With the URI in the environment run python -m pactbot.postgres_state /private/backup.
+   The six records are inserted and verified in one transaction. Existing keys abort the import.
+4. Configure Railway before deploying. Restart once, verify pending approvals, test a temporary
+   memory note and remove it. Then resume writers. Keep the private backup for recovery.
+   Plan removal of historical public copies separately. Never roll back to public storage.
 
-The bot checks that the repo is reachable, **private** and has the branch before every read or write (cached 10
-minutes, and re-checked whenever a file comes back 404). A file is treated as empty only when that check passes and
-the file is missing. Anything else (missing settings, 401, 403, missing repo or branch, a public repo, 5xx,
-timeouts, malformed JSON) is an error: what's already loaded stays as it is, nothing is overwritten, and whatever
-depends on it pauses until storage is back:
-
-- no new proposal is posted, and one whose save fails is withdrawn (its message says so), so an approval that
-  isn't saved can never be applied; ✅ is refused, and ❌, corrections and `drop N` leave the approval unchanged
-  until they can be saved. Saves are serialized and merge concurrent changes from other writers without bringing
-  back resolved approvals;
-- remember/forget and link/unlink are refused;
-- an approved move stays pending (✅ again later) if the applied-id list can't be read;
-- `/backfill-transactions` and the weekly digest skip rather than risk duplicates.
-
-Game and transaction commits to the site repo (`GITHUB_REPO` / `GITHUB_TOKEN`) are unchanged. Storage sits behind
-`StateBackend` in `pactbot/state.py` (read / conditional write with a version token / verify), so a private
-database backend can replace the GitHub one without changing this failure handling.
-
+This change covers bot state only. League transactions and game results still use GitHub.
 ## Recaps and the weekly digest
 
 - When a game is approved, the bot's "Published" message includes a one-line recap

@@ -24,7 +24,8 @@ from .validate import validate_game
 from .numbering import candidates, find as find_labeled
 from .data import CAREER_STATS, League, is_all_seasons
 from . import llm
-from .state import StateError, StateStore
+from .state import StateError
+from .postgres_state import PostgresState
 
 log = logging.getLogger("pactbot.agent")
 GOOD, BAD = "✅", "❌"
@@ -154,7 +155,7 @@ class Agent:
         self.notes = ""
         self.pending: dict[int, dict] = {}  # approval message id -> proposed change
         self._pending_loaded = False
-        self.state = StateStore.from_env()  # private state destination, separate from gh_repo
+        self.state = PostgresState(os.getenv("PACT_DATABASE_URL"))
         self._state_sha: dict[str, str | None] = {}  # path -> sha last read or written (None = verified absent)
         self._alerted: dict[tuple, float] = {}
         self._pending_lock = asyncio.Lock()  # one pending.json load/save at a time in this process
@@ -547,9 +548,7 @@ class Agent:
         return ("Proposal posted as its own message with the full details and your notes. Do not repeat or summarize it; "
                 "your final text is discarded when a proposal was posted.")
 
-    # Private state (pending approvals, memory, who's who, digest, transaction dedup) lives in its own private
-    # repo with its own token (STATE_REPO / STATE_TOKEN, see pactbot/state.py). The public site repo
-    # (GITHUB_REPO / GITHUB_TOKEN) only ever gets game and transaction commits through _gh.
+    # Private state is stored in PostgreSQL. Only public league changes use _gh.
     STATE_PATH = "pending.json"
     ALERT_EVERY = 1800  # seconds between repeats of the same admin alert
 
