@@ -43,3 +43,31 @@ def test_bundled_league_current_season_matches_site_convention():
     assert bundled.current in {"3", "4"}
     if not bundled.games("4"):
         assert bundled.current == "3"
+
+
+
+def test_awards_callback_respects_explicit_season_and_handles_pending_awards():
+    import asyncio
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+    import discord
+    from discord import app_commands
+    from pactbot.commands import setup
+
+    lg = league(raw_s4())
+    lg.maybe_refresh = lambda: None
+    lg.raw["seasons"]["3"]["awards"] = [{"award": "MVP", "players": ["Sam"]}]
+    client = discord.Client(intents=discord.Intents.none())
+    tree = app_commands.CommandTree(client)
+    guild = discord.Object(id=123)
+    setup(tree, lg, guild, "")
+    command = tree.get_command("awards", guild=guild)
+    inter = SimpleNamespace(response=SimpleNamespace(send_message=AsyncMock()))
+    asyncio.run(command.callback(inter, "4"))
+    embed = inter.response.send_message.call_args.kwargs["embed"]
+    assert embed.title == "Season 4 awards"
+    assert not embed.fields
+    assert "No posted awards" in embed.description
+    lg.raw["seasons"]["4"]["awards"] = [{"award": "MVP", "players": []}]
+    asyncio.run(command.callback(inter, "4"))
+    assert inter.response.send_message.call_args.kwargs["embed"].fields[0].value == "Not awarded yet"
