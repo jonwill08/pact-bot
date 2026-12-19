@@ -45,6 +45,8 @@ async def run() -> None:
 
     from .ask import Asker
     asker = Asker(client, league)
+    from . import link_requests
+    link_requests.setup(tree, guild, asker, league)
     if asker.enabled:
         log.info("@mention answers on (%s), %d admin(s), %s model %s",
                  "everyone, %d/day each" % asker.user_cap if asker.open_chat else "admins only",
@@ -150,3 +152,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
