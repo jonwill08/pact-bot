@@ -33,7 +33,7 @@ TEAM_COLORS: dict[str, dict[str, tuple[int, int, int]]] = {
     "team algorithm": {"primary": (91, 45, 145), "accent": (212, 160, 23), "ink": WHITE},
     "team ahmad": {"primary": (91, 45, 145), "accent": (212, 160, 23), "ink": WHITE},
     "beasley elite": {"primary": (91, 45, 145), "accent": (212, 160, 23), "ink": WHITE},
-
+    "team vee": {"primary": (23, 25, 29), "accent": (255, 197, 61), "ink": WHITE},
 }
 
 TEAM_LOGOS = {
@@ -41,6 +41,7 @@ TEAM_LOGOS = {
     "team cut": "cut-logo.png",
     "team ahmad": "beasley-elite-logo.png",
     "beasley elite": "beasley-elite-logo.png",
+    "team vee": "vee-astronaut-logo.png",
 }
 
 WOLF = "pact-wolf.webp"
