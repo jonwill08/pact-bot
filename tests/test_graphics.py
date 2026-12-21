@@ -131,3 +131,10 @@ def test_broadcast_palette_and_analysis_templates():
             assert frame.img.getpixel((0, 0)) == brand.NAVY == (0, 32, 72)
             assert frame.img.getpixel((0, 135 if size == "preview" else 203)) == brand.ICE
             assert frame.img.getpixel((0, frame.h - 1)) == brand.WHITE
+
+
+def test_team_vee_uses_its_own_logo():
+    from pactbot.graphics import brand
+    path = brand.logo_path("Team Vee")
+    assert path is not None and path.name == "vee-astronaut-logo.png"
+    assert brand.team_palette("Team Vee")["accent"] == (255, 197, 61)
