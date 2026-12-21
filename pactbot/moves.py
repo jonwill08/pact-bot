@@ -467,7 +467,6 @@ def limits(t: dict, captain: str | None) -> dict:
             "reserves": _count(rows, lambda d: "reserve" in d),
             "starters": _count(rows, lambda d: "guaranteed starter" in d),
             "ntc": _count(rows, lambda d: "ntc" in d or "no-trade" in d),
-            "team_options": _count(rows, lambda d: "team option" in d and "exercised" not in d),
             "players": sum(1 for r in rows if _counts_against_budget(t, r, captain))}
 
 
@@ -502,8 +501,6 @@ def warnings(mv: dict, m: dict, league_raw: dict | None = None, today: dt.date |
             out.append(f"4-year deals are for award winners and first-round picks; {p} is neither on file")
         if y > 4:
             out.append(f"{y} years is over the 4-year max")
-        if mv.get("option") == "team" and y and y != 1:
-            out.append("team options only go on a 1-year deal (1+1)")
         if k == "contract_change" and mv.get("change") == "re-sign" and mv.get("team"):
             for t, i in find_active(m, p, mv["team"]):
                 if "reserve" in str(t["rows"][i][2]).lower():
@@ -540,7 +537,6 @@ def warnings(mv: dict, m: dict, league_raw: dict | None = None, today: dt.date |
                                   ("reserves", 2, "{t} would have {n} reserve deals (max 2)"),
                                   ("starters", 3, "{t} would have {n} guaranteed starters (max 3)"),
                                   ("ntc", 2, "{t} would have {n} no-trade clauses (max 2)"),
-                                  ("team_options", 1, "{t} would have {n} team options (max 1)"),
                                   ("players", 6, "{t} would have {n} players on the sheet, not counting the captain (max 6)")):
                 n = la[key]
                 if n > mx and n > lb[key]:

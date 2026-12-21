@@ -212,7 +212,7 @@ How it works:
 4. The bot replies to the post with a short proposal ("Mace signs GGucci187, reserve, 1 yr") plus ⚠️ warnings: over the
    token cap, more than 2 player options, player option or 4-year deal for a player with no award (or first-round pick
    for 4 years), no-trade clause on a traded player, a new player not on a reserve deal, reserve / guaranteed-starter /
-   NTC / team-option / roster-size limits, the player still under contract elsewhere, and possible duplicates of a move
+   NTC / roster-size limits, the player still under contract elsewhere, and possible duplicates of a move
    already in `league_moves.json`. Warnings never block.
 5. An admin (ALLOWED_USERNAMES / ALLOWED_USER_IDS) reacts ✅ to save or ❌ to discard. To fix it first, an admin
    **replies to the proposal** with the correction ("it's 2 years", "drop 2", "the team is Vee") and the bot posts

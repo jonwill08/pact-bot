@@ -13,7 +13,6 @@ BASE_CAP = 12
 ROSTER_MIN = 4
 ROSTER_MAX = 6
 PLAYER_OPTION_MAX = 2
-TEAM_OPTION_MAX = 1
 RESERVE_MAX = 2
 STARTER_MAX = 3
 NTC_MAX = 2
@@ -159,20 +158,11 @@ def evaluate_contract(player: dict, context: dict) -> list[dict]:
         })
 
     kind = option_kind(deal)
-    years = player.get("years_left")
-    if years is None:
-        years = years_left(["", "", deal, player.get("years")])
     if kind == "player" and identity != "unverified" and gamertag and norm(gamertag) not in awards:
         findings.append({
             "code": "player_option_ineligible",
             "player": gamertag,
             "detail": "Player options are for award winners across all seasons.",
-        })
-    if kind == "team" and years not in (None, 1) and not option_exercised(deal):
-        findings.append({
-            "code": "team_option_years",
-            "player": gamertag or display,
-            "detail": "Team options only go on a 1-year deal.",
         })
 
     # Rookie check only after alias resolution, and never for an unverified identity.
@@ -204,7 +194,6 @@ def evaluate_team(team: dict, context: dict) -> list[dict]:
     tokens = 0
     roster = 0
     player_options = 0
-    team_options = 0
     reserves = 0
     starters = 0
     ntcs = 0
@@ -222,8 +211,6 @@ def evaluate_team(team: dict, context: dict) -> list[dict]:
         kind = row.get("option") or option_kind(deal)
         if kind == "player" and not option_exercised(deal):
             player_options += 1
-        if kind == "team" and not option_exercised(deal):
-            team_options += 1
         if row.get("reserve") or is_reserve(deal):
             reserves += 1
         if row.get("guaranteed_starter") or is_starter(deal):
@@ -262,12 +249,6 @@ def evaluate_team(team: dict, context: dict) -> list[dict]:
             "code": "player_option_limit",
             "team": name,
             "detail": f"{player_options} player options, max {PLAYER_OPTION_MAX}.",
-        })
-    if team_options > TEAM_OPTION_MAX:
-        findings.append({
-            "code": "team_option_limit",
-            "team": name,
-            "detail": f"{team_options} open team options, max {TEAM_OPTION_MAX}.",
         })
     if reserves > RESERVE_MAX:
         findings.append({

@@ -207,11 +207,15 @@ def test_season4_sheet_is_created_with_the_season3_cap():
     assert m["CONTRACTS3"][1]["rows"] == []
 
 
-def test_two_year_team_option_and_new_player_warnings():
+def test_team_options_are_unrestricted_and_new_player_still_warns():
     from pactbot.moves import warnings
     m = _s4_book()
     w = warnings({"kind": "sign", "team": "Team EJ", "player": "san1052", "years": 2, "option": "team"}, m, {"seasons": {}})
-    assert any("team options only go on a 1-year deal" in x for x in w)
+    assert not any("team option" in x for x in w)
+    ej = next(t for t in m["CONTRACTS4"] if t["team"] == "Team EJ")
+    ej["rows"] = [[f"P{i}", f"P{i}", "1 yr + team option", "1 yr", "ok", ""] for i in range(3)]
+    w = warnings({"kind": "sign", "team": "Team EJ", "player": "P9", "years": 1, "option": "team"}, m, {"seasons": {}})
+    assert not any("team option" in x for x in w)
     assert any("looks new to the league" in x for x in w)
 
 
