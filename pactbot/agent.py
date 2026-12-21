@@ -16,7 +16,7 @@ import discord
 import httpx
 
 from .batch import (
-    IMAGE_CAP, LOOKBACK_DAYS, Shot, approval_text, canon_team, dedupe_games, _score_line, resolve_team, is_box_channel, is_box_request, usable_image, drop_index, select_shots, summary_text,
+    IMAGE_CAP, LOOKBACK_DAYS, Shot, approval_text, canon_team, dedupe_games, _score_line, resolve_team, roster_games, is_box_channel, is_box_request, usable_image, drop_index, select_shots, summary_text,
 )
 from . import channels
 from .playoffs import is_playoffs, place_game
@@ -346,6 +346,7 @@ class Agent:
     def _team(self, q: str, season: str) -> str | None:
         q = q.lower().replace("team", "").strip()
         teams = [t["team"] for t in self.league.standings(season)]
+        teams += [t for t in self.league.season(season).get("rosters") or {} if t not in teams]  # no games yet
         return next((t for t in teams if t.lower().replace("team", "").strip() == q), None) or \
             next((t for t in teams if q in t.lower()), None)
 
@@ -427,9 +428,9 @@ class Agent:
             if not t:
                 return "No such team this season."
             st = L.standings(s)
-            row = next(x for x in st if x["team"] == t)
-            place = st.index(row) + 1
-            out = [f"{t}: {row['w']}-{row['l']}, {place} of {len(st)}, PF {row['pf']} PA {row['pa']}"]
+            row = next((x for x in st if x["team"] == t), None)
+            out = [f"{t}: {row['w']}-{row['l']}, {st.index(row) + 1} of {len(st)}, PF {row['pf']} PA {row['pa']}" if row
+                   else f"{t}: no Season {s} games yet"]
             ros = L.season(s).get("rosters", {}).get(t)
             live = self.live_moves()
             if live and s in ("3", L.current):
@@ -800,6 +801,27 @@ class Agent:
         fn = getattr(self.league, 'known_teams', None)
         return fn(self._recording()) if fn else self._known_teams_basic()
 
+    async def _roster_games(self) -> list[dict]:
+        """The current contract sheets as team evidence. Empty when they can't be read: box scores then decide."""
+        from .moves import book
+        from .transactions import _store
+        try:
+            m = await _store(self).get()
+        except Exception:
+            log.exception("couldn't read the contract sheets")
+            m = None
+        return roster_games(book(m), m.get("CAPT3")) if m else []
+
+    def _earlier_games(self) -> list[dict]:
+        """Games of every season but the one being recorded, so an approval left open last season can't add one twice."""
+        rec = self._recording()
+        return [g for s, d in ((self.league.raw or {}).get("seasons") or {}).items() if str(s) != rec for g in d.get("games") or []]
+
+    def _raw_for_new_games(self) -> dict:
+        """league.json with the recording season as current: a season's first game must not add to last season's totals."""
+        raw, rec = self.league.raw or {}, self._recording()
+        return dict(raw, current_season=rec) if rec in (raw.get("seasons") or {}) else raw
+
     def _normalize_side(self, sd: dict, known: set[str], games: list, crews: dict | None = None) -> dict:
         team = resolve_team(sd["team"], sd.get("players", []), known, games)
         ps = []
@@ -811,7 +833,7 @@ class Agent:
         crew = next((x.get("name") for g in reversed(games) for x in g["sides"] if x["team"] == team and x.get("name")), "")
         if not crew and crews:
             crew = crews.get(team, "")
-        if not crew and not games:  # first games of a season: carry the crew name over from earlier seasons
+        if not crew:  # the team's first game of a season: carry the crew name over from earlier seasons
             crew_of = getattr(self.league, 'crew_of', None)
             crew = crew_of(team, self._recording()) if crew_of else ''
         return {"team": team, "name": crew or sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps}
@@ -841,7 +863,7 @@ class Agent:
                 ref_games = rg(self._recording()) if rg else self.league.games(self._recording())
             incoming = [a] if kind == "add_game" else list(a.get("games") or [])
             next_id = next_game_id(games, self._recording())
-            incoming, res.skipped = dedupe_games(incoming, games, known)
+            incoming, res.skipped = dedupe_games(incoming, games, known, self._earlier_games())
             res.before = list(games)
             blocked = []
             for one in incoming:
@@ -867,6 +889,9 @@ class Agent:
                 res.keep_pending = True
                 return res
             added, po_labels = [], []
+            sheets = await self._roster_games()
+            ref_games = list(ref_games) + sheets
+            known |= {sd["team"] for g in sheets for sd in g["sides"]}  # teams that haven't played yet
             for one in incoming:
                 meta_crews = sm.get("crews") if isinstance(sm, dict) and isinstance(sm.get("crews"), dict) else None
                 sides = [self._normalize_side(sd, known, ref_games, meta_crews) for sd in one["sides"]]
@@ -1174,13 +1199,13 @@ class Agent:
                 return
             if change["kind"] == "add_games":
                 from .reach import batch_notes
-                note = batch_notes(self.league.raw or {}, done.games)
+                note = batch_notes(self._raw_for_new_games(), done.games)
                 dropped = list(change.get("dropped") or []) + list(done.skipped)
                 await self._edit_or_send(channel, mid, summary_text(done.games, note, user.name, dropped))
                 await self._graphic_followup(channel, change, done)
             else:
                 from .reach import publish_note, published_message
-                note = publish_note(self.league.raw or {}, done.game) if change["kind"] == "add_game" and done.game else ""
+                note = publish_note(self._raw_for_new_games(), done.game) if change["kind"] == "add_game" and done.game else ""
                 recap_line = done.recap if change["kind"] == "add_game" else ""
                 text = published_message(done.message, recap_line, note)
                 graphic = await self._graphic_file(change, done)
@@ -1320,13 +1345,16 @@ class Agent:
                     log.exception("couldn't read season_meta.json for the season's team list")
         except Exception:
             existing, known = [], set()
+        sheets = await self._roster_games()
+        ref_games = list(existing) + sheets
+        known = set(known) | {sd["team"] for g in sheets for sd in g["sides"]}  # teams that haven't played yet
         new_names = []
         for g in queued:  # put every side on its real team before dedupe and the approval text
             for sd in g.get("sides", []):
-                sd["team"] = resolve_team(sd.get("team", ""), sd.get("players", []), known, existing)
+                sd["team"] = resolve_team(sd.get("team", ""), sd.get("players", []), known, ref_games)
                 if known and sd["team"] not in known:
                     new_names.append(sd["team"])
-        keep, skipped = dedupe_games(queued, existing, known)
+        keep, skipped = dedupe_games(queued, existing, known, self._earlier_games())
         flags = skipped + model_flags + [f"{t} isn't an existing team — check the name before approving" for t in sorted(set(new_names))]
         if not keep:
             site_dupes = queued and not model_flags and all(

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import httpx
 
+from .moves import rosters
 from .recap import game_score
 
 LOCAL_FILE = Path(__file__).resolve().parent.parent / "data" / "league.json"
@@ -34,6 +35,7 @@ class League:
         self.raw: dict = {}
         self.loaded_at = 0.0
         self.source = ""
+        self.sheet: dict | None = None  # contract sheet read from the league database, when that is the writer
 
     # ---------- loading ----------
     def load(self) -> None:
@@ -43,6 +45,7 @@ class League:
                 r = httpx.get(self.url, timeout=10, follow_redirects=True)
                 r.raise_for_status()
                 self.raw = r.json()
+                self._overlay()
                 self.source = self.url
                 self.loaded_at = time.time()
                 return
@@ -50,8 +53,32 @@ class League:
                 if self.raw:
                     return
         self.raw = json.loads(LOCAL_FILE.read_text())
+        self._overlay()
         self.source = str(LOCAL_FILE)
         self.loaded_at = time.time()
+
+    def use_sheet(self, sheet: dict | None) -> None:
+        """Answer contract, transaction and free-agent questions from the league database's sheet.
+
+        With database moves on, approved moves never reach league.json, so its copies stay frozen."""
+        if sheet and sheet.get("CONTRACTS4"):
+            self.sheet = sheet
+            self._overlay()
+
+    def _overlay(self) -> None:
+        if self.sheet:
+            self.raw.update(contracts_s4=self.sheet["CONTRACTS4"], transactions=self.sheet["TX"],
+                            free_agents=self.sheet["FREE_AGENTS"])
+        self._fill_rosters()
+
+    def _fill_rosters(self) -> None:
+        """league.json has no rosters for Season 4. Without them /roster and /scout go blank at its first game."""
+        season = (self.raw.get("seasons") or {}).get("4")
+        sheets = self.raw.get("contracts_s4")
+        if season is None or not sheets or (season.get("rosters") and not self.sheet):
+            return
+        captains = (self.sheet or {}).get("CAPT3") or season.get("captains") or self.season("3").get("captains") or {}
+        season.update(captains=captains, rosters=rosters({"CONTRACTS4": sheets, "CAPT3": captains}))
 
     def maybe_refresh(self) -> None:
         if not self.raw or time.time() - self.loaded_at > self.refresh_seconds:

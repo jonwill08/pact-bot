@@ -130,12 +130,19 @@ async def run() -> None:
                 log.exception("weekly digest failed")
             await asyncio.sleep(600)
 
+    async def league_sheet_loop():
+        """With database moves on, league.json never sees approved moves. Keep answers on the database's sheet."""
+        from .league_moves_db import database_moves_enabled, refresh_agent_sheet
+        while database_moves_enabled():
+            await refresh_agent_sheet(asker.agent)
+            await asyncio.sleep(300)
+
     @client.event
     async def on_ready():
         synced = await tree.sync(guild=guild)
         log.info("Logged in as %s; synced %d slash commands", client.user, len(synced))
 
-    tasks = [client.start(token), digest_loop()]
+    tasks = [client.start(token), digest_loop(), league_sheet_loop()]
     from .editorial_http import install
     if secret:
         from .mcp_server import build

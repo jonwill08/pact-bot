@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 
+from .moves import active
 from .recap import game_score, short
 from .validate import is_out, validate_game
 
@@ -128,6 +129,17 @@ def roster_team(players: list[dict], games: list[dict], known: set[str], need: i
     return team if n >= need else None
 
 
+def roster_games(sheets: list[dict] | None, captains: dict | None) -> list[dict]:
+    """The posted contract sheets in the shape of games, for roster_team. Every team is one entry, newest of all,
+    so a player signed or traded since his last game counts for the team that holds his contract now."""
+    out = []
+    for t in sheets or []:
+        team = t["team"]
+        tags = [(captains or {}).get(team)] + [r[1] or r[0] for r in t.get("rows") or [] if active(r)]
+        out.append({"id": float("inf"), "sides": [{"team": team, "players": [{"p": x} for x in tags if x]}]})
+    return out
+
+
 def resolve_team(name: str, players: list[dict], known: set[str], games: list[dict]) -> str:
     """Existing team for this side: the name if it matches a team, else whoever the players play for.
     If 3+ players last played for a different team than the name says, the players win."""
@@ -149,10 +161,16 @@ def _pair_key(sides: list[dict], known: set[str]) -> tuple | None:
     return pairs
 
 
-def dedupe_games(games: list[dict], existing: list[dict], known: set[str] | None = None) -> tuple[list[dict], list[str]]:
+def _lineups(sides: list[dict]) -> tuple:
+    return tuple(sorted(tuple(sorted(str(p.get("p")).lower() for p in s.get("players") or [])) for s in sides))
+
+
+def dedupe_games(games: list[dict], existing: list[dict], known: set[str] | None = None,
+                 earlier: list[dict] | None = None) -> tuple[list[dict], list[str]]:
     """Drop games already on the site, and a second copy of the same score inside this batch.
 
     Match is the two teams and the two scores, in either order. The rest of the batch is kept.
+    A game from an ``earlier`` season must also have the same ten players: scores repeat across seasons.
     """
     known = known or set()
     on_site = set()
@@ -160,6 +178,7 @@ def dedupe_games(games: list[dict], existing: list[dict], known: set[str] | None
         k = _pair_key(g.get("sides") or [], known)
         if k:
             on_site.add(k)
+    before = {(_pair_key(g.get("sides") or [], known), _lineups(g.get("sides") or [])) for g in earlier or []}
     seen: set[tuple] = set()
     keep: list[dict] = []
     skipped: list[str] = []
@@ -169,6 +188,9 @@ def dedupe_games(games: list[dict], existing: list[dict], known: set[str] | None
         label = _labeled(sides, known) if len(sides) == 2 else "a game that isn't two teams"
         if k is None:
             skipped.append(f"skipped, not a two-team score: {label}")
+            continue
+        if (k, _lineups(sides)) in before:
+            skipped.append(f"already on the site in an earlier season: {label}")
             continue
         if k in on_site:
             skipped.append(f"already on the site: {label}")
