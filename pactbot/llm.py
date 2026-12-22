@@ -13,6 +13,7 @@ import asyncio
 import base64
 import logging
 import os
+import re
 from dataclasses import dataclass
 
 import httpx
@@ -75,6 +76,18 @@ def load_config(env=None) -> AIConfig:
                     (env.get("ANTHROPIC_MODEL") or "").strip() or DEFAULT_ANTHROPIC_MODEL, ANTHROPIC_URL, "Claude")
 
 
+def _reason(r: httpx.Response, cfg: AIConfig) -> str:
+    """The provider's own words for a refusal, without the key (some providers quote part of it back)."""
+    text = r.text.replace(cfg.key, "[key]") if cfg.key else r.text
+    return re.sub(r"\b(xai|sk)-[\w*.\-]+", "[key]", text)[:500]
+
+
+def refused_access(e: Exception) -> bool:
+    """True when the provider turned down the key or the model, which trying again won't fix."""
+    return (isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403, 404)
+            and str(e.request.url) in (XAI_URL, ANTHROPIC_URL))
+
+
 async def post_with_retry(http: httpx.AsyncClient, cfg: AIConfig, body: dict) -> httpx.Response:
     """POST one Messages request. Rate limits, overloads and 5xx are retried twice; anything else is returned as is."""
     r = None
@@ -88,6 +101,8 @@ async def post_with_retry(http: httpx.AsyncClient, cfg: AIConfig, body: dict) ->
             await asyncio.sleep(RETRY_DELAYS[attempt])
             continue
         if r.status_code not in RETRY_STATUSES or attempt >= len(RETRY_DELAYS):
+            if r.status_code >= 400:
+                log.warning("%s API %s for model %s: %s", cfg.name, r.status_code, cfg.model, _reason(r, cfg))
             return r
         wait = RETRY_DELAYS[attempt]
         try:

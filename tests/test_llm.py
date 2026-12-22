@@ -261,3 +261,19 @@ def test_prompt_has_new_voice_and_keeps_the_other_sections():
         assert section in PROMPT
     for ph in ("{hidden_rule}", "{good}", "{today}", "{season}", "{qual}", "{whos_who}", "{memory}", "{notes}", "{snapshot}"):
         assert ph in PROMPT
+
+
+def test_a_refused_key_is_logged_with_the_reason_but_not_the_key(caplog):
+    cfg = llm.load_config({"XAI_API_KEY": "xai-secret123"})
+
+    async def run():
+        reply = httpx.Response(404, json={"error": "No access to grok-4.7 for key xai-sec***123 (xai-secret123)"})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: reply)) as http:
+            return await llm.post_with_retry(http, cfg, {})
+    with caplog.at_level("WARNING", logger="pactbot.llm"):
+        r = asyncio.run(run())
+    assert "404 for model grok-4.7" in caplog.text and "No access to grok-4.7" in caplog.text
+    assert "xai-sec" not in caplog.text and "123" not in caplog.text
+    request = httpx.Request("POST", llm.XAI_URL)
+    assert llm.refused_access(httpx.HTTPStatusError("x", request=request, response=r))
+    assert not llm.refused_access(httpx.ReadTimeout("slow"))
