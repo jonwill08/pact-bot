@@ -98,7 +98,7 @@ def journalist(desk_or_id: str) -> dict | None:
 def desks_for_event(kind: str) -> tuple[str, ...]:
     """Which voices auto-draft after a confirmed event. Admin angles pick a desk explicitly."""
     if kind == "game":
-        return ("reporter", "analyst")
+        return ("reporter",)  # one story a game; a second writer on the same box score only fills the review queue
     if kind == "moves":
         return ("insider",)
     if kind == "record":

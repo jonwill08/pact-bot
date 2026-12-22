@@ -448,7 +448,7 @@ provides Auth; do not apply the test stub there.
 PactBot drafts journalist columns from verified facts after a confirmed game or
 transaction, or when an admin runs `/editorial-generate`. The React app never
 holds AI keys. Code writes factual paragraphs; the model adds labeled commentary, which still requires human review. Drafts land in `pact_private.editorial_articles` as `review`.
-`EDITORIAL_AUTO_PUBLISH` is reserved for a future reviewed policy; generation always stores review drafts. `EDITORIAL_AUTO_GENERATE` defaults off and also requires the database setting auto_generate to be enabled. Manual generation reads current published Season 4 league data; bundled samples are for local preview only.
+`EDITORIAL_AUTO_PUBLISH` is reserved for a future reviewed policy; generation always stores review drafts. `EDITORIAL_AUTO_GENERATE` defaults off and also requires the database setting auto_generate to be enabled. With both on, an approved signing, release or trade gives Reed Callaway one draft and approved box scores give Tess Harlan one draft (one game per approval: a playoff game first, then the closest). Backfills start none, and at most `EDITORIAL_MAX_AUTO_PER_DAY` (4) start in a day. The writer gets short notes (`pactbot/event_columns.py`) and writes the whole article; when it can't pass the checks, nothing is saved. Manual generation reads current published Season 4 league data; bundled samples are for local preview only.
 
 Migration `008_editorial_articles.sql` was tested on disposable Postgres only.
 Do not apply it to production project `feysahzjwqfyeaqbvojo` from this PR.
@@ -487,7 +487,7 @@ have Dax ask JohnnyNoHands about his contract". Nobody is pinged until an admin 
 4. The journalist writes a newspaper article around the player's quotes, headline included, from short notes about the
    people who came up (`interview_notes`). Code checks every quote, number and claim, and flags writing that reads like a
    stat sheet. It sends the draft back up to twice, then cuts wrong paragraphs or saves nothing
-   (`narrate_interview` in `editorial.py`). It lands in the same review queue as every other column. An admin publishes it on the site's Pact Network desk or with
+   (`narrate_article` in `editorial.py`). It lands in the same review queue as every other column. An admin publishes it on the site's Pact Network desk or with
    `/editorial-publish`. If drafting fails, the answers stay saved and an admin can press **Write the column**. The bot also
    retries unwritten columns from the last three days when it starts, and rewrites unpublished ones in place when
    `ARTICLE_STYLE` in `media.py` goes up.

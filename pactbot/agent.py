@@ -141,6 +141,19 @@ class ApplyBlocked(Exception):
     """The change can't be published as proposed (hard validation problems). Nothing was committed."""
 
 
+def _with_terms(move: dict, asked: list[dict]) -> dict:
+    """A logged move with what the approval knew and the log drops: both teams and the pieces of a trade, or a deal's length and option."""
+    who, team = move.get("who") or [], move.get("team")
+    if move.get("type") == "Trade":
+        if move.get("teams"):
+            return move
+        trades = [m for m in asked if m.get("kind") == "trade" and team in (m.get("teams") or [])]
+        trade = next((m for m in trades if {p.get("player") for p in m.get("pieces") or []} & set(who)), trades[0] if trades else {})
+        return {**move, "teams": trade.get("teams"), "pieces": trade.get("pieces")}
+    deal = next((m for m in asked if m.get("kind") in ("sign", "contract_change") and m.get("team") == team and m.get("player") in who), {})
+    return {**move, **{k: deal[k] for k in ("years", "option") if deal.get(k)}}
+
+
 class Agent:
     def __init__(self, client: discord.Client, league: League):
         self.client = client
@@ -1092,16 +1105,20 @@ class Agent:
         """Queue review drafts after a confirmed save. Auto-publish stays off. Failures are only logged."""
         try:
             from .editorial import maybe_after_event
+            from .event_columns import pick_game
+            from .graphics.announce import is_backfill
             kind = change.get("kind")
-            if kind == "moves" and done.committed and done.editorial_event:
-                await maybe_after_event("moves", done.editorial_event, self.league.raw)
-            elif kind in ("add_game", "add_games") and done.committed:
+            if not done.committed or is_backfill(change):
+                return
+            if kind == "moves" and done.editorial_event:
+                asked = (change.get("args") or {}).get("moves") or []
+                await maybe_after_event("moves", dict(done.editorial_event, moves=[
+                    _with_terms(m, asked) for m in done.editorial_event.get("moves") or []]), self.league)
+            elif kind in ("add_game", "add_games"):
                 games = done.games or ([done.game] if done.game else [])
-                for game in games:
-                    await maybe_after_event("game", {
-                        "season": f"s{self._recording()}",
-                        "game": game,
-                    }, self.league.raw)
+                game = pick_game(games)  # one story an approval, however many box scores were in it
+                if game:
+                    await maybe_after_event("game", {"season": f"s{self._recording()}", "game": game, "games": [*done.before, *games]}, self.league)
         except Exception:
             log.exception("editorial hook failed")
 
@@ -1134,10 +1151,7 @@ class Agent:
                 if not moves: return None
                 move = moves[0]
                 season = str(event.get("season") or season).removeprefix("s")
-                if move.get("type") == "Trade" and not move.get("teams"):  # the log names one team; the approval has both
-                    trade = next((mv for mv in (change.get("args") or {}).get("moves") or []
-                                  if mv.get("kind") == "trade" and move.get("team") in (mv.get("teams") or [])), {})
-                    move = {**move, "teams": trade.get("teams"), "pieces": trade.get("pieces")}
+                move = _with_terms(move, (change.get("args") or {}).get("moves") or [])
                 return await maybe_file(self, change, done, payload_for_move(move, season), tx_key(move))
         except Exception:
             log.exception("graphic preparation failed; preserving text")

@@ -682,8 +682,20 @@ def figure_problem(text: str, facts: dict) -> str | None:
     return None
 
 
+def _belittles_champions(text: str, facts: dict) -> str | None:
+    """For a column about two teams, where claim_problem can't tell whose last season a sentence is about."""
+    champion = facts["background"].get("champion")
+    if not champion:
+        return None
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        teams = {t for t in facts.get("related_teams") or (facts.get("game") or {}).get("teams") or [] if re.search(rf"\b{re.escape(short(t))}\b", sentence)}
+        if teams == {champion} and _LOSER_TALK.search(sentence.lower()) and re.search(r"\b(finals?|title|championship|last season)\b", sentence, re.I):
+            return "calls the champions losers"
+    return None
+
+
 def article_problems(paragraph: str, facts: dict, desk: str) -> list[str]:
-    """What's wrong with one piece of an interview article (a paragraph, the headline or the line under it)."""
+    """What's wrong with one piece of an article (a paragraph, the headline or the line under it)."""
     if paragraph.count('"') % 2:
         return ["a quotation mark is missing"]
     out = [f"the player never said: {q}" for q in re.findall(r'"([^"]+)"', paragraph) if not is_players_quote(q, facts)]
@@ -698,7 +710,7 @@ def article_problems(paragraph: str, facts: dict, desk: str) -> list[str]:
         out.append("borrows from the example")
     allowed, _ = flatten_allowed(facts)
     out += [f"number not in the data: {n}" for n in numbers_in_text(own) if n not in allowed]
-    problem = figure_problem(own, facts) or claim_problem(own, {**facts["background"], "topic": said})
+    problem = figure_problem(own, facts) or claim_problem(own, {**facts["background"], "topic": said}) or _belittles_champions(own, facts)
     return out + ([problem] if problem else [])
 
 
@@ -1048,6 +1060,9 @@ def prompt_for(desk: str, facts: dict) -> tuple[str, str]:
     j = journalist(desk)
     if facts.get("kind") == "interview":
         return interview_prompt(facts, desk)
+    if facts.get("notes"):
+        from .event_columns import event_prompt
+        return event_prompt(facts, desk)
     system = (
         f"{j['voice']}\n\n"
         "THE JOB\n"

@@ -9,6 +9,7 @@ import pytest
 from PIL import Image
 
 from pactbot import editorial, llm
+from pactbot.data import League
 from pactbot.editorial_facts import packet_for_game, packet_for_moves
 from pactbot.graphics.templates import render_png, trade_sides
 from tests import test_league_moves as L
@@ -61,7 +62,7 @@ def test_a_requested_column_is_not_saved_when_the_writer_gives_nothing(monkeypat
     monkeypatch.setattr(llm, "complete_text", down)
     with pytest.raises(ValueError, match="Nothing was saved"):
         asyncio.run(editorial.narrate("reporter", facts, cfg=CFG, require_ai=True))
-    assert asyncio.run(editorial.narrate("reporter", facts, cfg=CFG))["paragraphs"]  # automatic drafts keep the facts
+    assert asyncio.run(editorial.narrate("reporter", facts, cfg=CFG))["paragraphs"]  # local previews keep the facts
 
 
 def test_fraud_watch_column_uses_the_published_board(monkeypatch):
@@ -107,7 +108,7 @@ def test_an_approved_trade_posts_both_teams_and_drafts_a_column(monkeypatch):
     monkeypatch.setenv("EDITORIAL_AUTO_GENERATE", "1")
     monkeypatch.setenv("AI_PROVIDER", "xai")
     monkeypatch.setenv("XAI_API_KEY", "test-key")
-    writer(monkeypatch, "Demo wanted a different look.")
+    writer(monkeypatch, "Demo wanted a different look.", "DemoGuard is on Champ now.", "Somebody has to replace that.")
     drawn = []
     monkeypatch.setattr("pactbot.graphics_post.render_png", lambda p: drawn.append(p) or render_png(p))
     trade = {"kind": "trade", "teams": ["Team Demo", "Team Champ"],
@@ -123,6 +124,8 @@ def test_an_approved_trade_posts_both_teams_and_drafts_a_column(monkeypatch):
         L.enable_db(monkeypatch, db.uri)
         monkeypatch.setenv("PACT_DATABASE_URL", db.uri)
         ag, chan = L.make_agent(db.uri)
+        raw, ag.league = ag.league.raw, League()
+        ag.league.raw = raw
         files = capture_files(chan)
         _, mid = L.post_sign(ag, chan, [json.dumps({"moves": [trade]})], text="Demo trades DemoGuard to Champ")
 
@@ -132,6 +135,7 @@ def test_an_approved_trade_posts_both_teams_and_drafts_a_column(monkeypatch):
         asyncio.run(approve())
         with psycopg.connect(db.uri) as conn:
             rows = conn.execute("SELECT desk, status, body FROM pact_private.editorial_articles").fetchall()
+        assert asyncio.run(editorial.EditorialStore().automatic_today()) == 1
     assert len(files) == 1 and drawn[0]["teams"] == ["Team Demo", "Team Champ"], chan.sent + chan.edits
     assert trade_sides(drawn[0]) == [("Team Demo", []), ("Team Champ", ["DemoGuard"])]
     assert [(d, s) for d, s, _ in rows] == [("insider", "review")]
