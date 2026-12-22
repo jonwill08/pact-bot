@@ -7,7 +7,7 @@
     "desk": "historian",
     "headline": "Team Algorithm returns as Season 3 champion.",
     "dek": "JohnnyNoHands won Season 3 MVP and Finals MVP. Season 4 has no logged games.",
-    "body": "Team Algorithm won Season 3. JohnnyNoHands is listed as Season 3 MVP and Finals MVP.\n\nThe Season 4 Algorithm sheet posts 9 of 13 tokens and 6 players.\n\nFrom Season 4, a team lists 4 to 6 players besides the captain.\n\nSeason 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.",
+    "body": "Team Algorithm won Season 3. JohnnyNoHands is listed as Season 3 MVP and Finals MVP.\n\nThe Season 4 Algorithm sheet posts 9 of 13 tokens and 6 players.\n\nFrom Season 4, a team lists 4 to 7 players besides the captain.\n\nSeason 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.",
     "paragraphs": [
       {
         "kind": "fact",
@@ -19,7 +19,7 @@
       },
       {
         "kind": "fact",
-        "text": "From Season 4, a team lists 4 to 6 players besides the captain."
+        "text": "From Season 4, a team lists 4 to 7 players besides the captain."
       },
       {
         "kind": "fact",
@@ -62,7 +62,7 @@
       "season4_cap": 13,
       "season4_used": 9,
       "season4_roster_size": 6,
-      "roster_rule": "From Season 4, a team lists 4 to 6 players besides the captain.",
+      "roster_rule": "From Season 4, a team lists 4 to 7 players besides the captain.",
       "roster": [
         {
           "display": "rk",
@@ -380,7 +380,7 @@
     "desk": "analyst",
     "headline": "Season 4 sheets show how each roster is built.",
     "dek": "Posted token totals: 73 used of 99.",
-    "body": "Team EJ 10/13 tokens, 5 players; Team Vee 11/12 tokens, 6 players; Team Tone 10/13 tokens, 7 players; Team Tre 5/12 tokens, 5 players; Team Mace 10/12 tokens, 6 players; Team Ahmad 6/12 tokens, 5 players; Team Cut 12/12 tokens, 6 players; Team Algorithm 9/13 tokens, 6 players.\n\n4 to 6 players besides the captain.\n\nPosted Pre-Season 4 sheets only. Token counts are as written on those sheets.",
+    "body": "Team EJ 10/13 tokens, 5 players; Team Vee 11/12 tokens, 6 players; Team Tone 10/13 tokens, 7 players; Team Tre 5/12 tokens, 5 players; Team Mace 10/12 tokens, 6 players; Team Ahmad 6/12 tokens, 5 players; Team Cut 12/12 tokens, 6 players; Team Algorithm 9/13 tokens, 6 players.\n\n4 to 7 players besides the captain.\n\nPosted Pre-Season 4 sheets only. Token counts are as written on those sheets.",
     "paragraphs": [
       {
         "kind": "fact",
@@ -388,7 +388,7 @@
       },
       {
         "kind": "fact",
-        "text": "4 to 6 players besides the captain."
+        "text": "4 to 7 players besides the captain."
       },
       {
         "kind": "fact",
@@ -514,7 +514,7 @@
           "roster_size": 6
         }
       ],
-      "roster_rule": "4 to 6 players besides the captain.",
+      "roster_rule": "4 to 7 players besides the captain.",
       "related_players": [
         "omgimsobricked",
         "IvFlight",
@@ -691,7 +691,7 @@
     "desk": "reporter",
     "headline": "Algorithm are the Season 3 champions.",
     "dek": "JohnnyNoHands won Season 3 MVP and Finals MVP. Season 4 has no logged games.",
-    "body": "Team Algorithm won Season 3. JohnnyNoHands is listed as Season 3 MVP and Finals MVP.\n\nThe Season 4 Algorithm sheet posts 9 of 13 tokens and 6 players.\n\nFrom Season 4, a team lists 4 to 6 players besides the captain.\n\nSeason 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.",
+    "body": "Team Algorithm won Season 3. JohnnyNoHands is listed as Season 3 MVP and Finals MVP.\n\nThe Season 4 Algorithm sheet posts 9 of 13 tokens and 6 players.\n\nFrom Season 4, a team lists 4 to 7 players besides the captain.\n\nSeason 3 is complete. Season 4 has no logged games, so repeat odds are not calculated.",
     "paragraphs": [
       {
         "kind": "fact",
@@ -703,7 +703,7 @@
       },
       {
         "kind": "fact",
-        "text": "From Season 4, a team lists 4 to 6 players besides the captain."
+        "text": "From Season 4, a team lists 4 to 7 players besides the captain."
       },
       {
         "kind": "fact",
@@ -746,7 +746,7 @@
       "season4_cap": 13,
       "season4_used": 9,
       "season4_roster_size": 6,
-      "roster_rule": "From Season 4, a team lists 4 to 6 players besides the captain.",
+      "roster_rule": "From Season 4, a team lists 4 to 7 players besides the captain.",
       "roster": [
         {
           "display": "rk",

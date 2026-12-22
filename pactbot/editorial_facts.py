@@ -8,7 +8,7 @@ from typing import Any
 
 from .journalists import journalist
 from . import moves as M
-from .league_rules import ROSTER_MAX
+from .league_rules import ROSTER_MAX, ROSTER_MIN
 from .recap import _split, game_score, recap, short
 
 FORBIDDEN_HINTS = (
@@ -808,7 +808,7 @@ def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_ag
             "season4_cap": algo.get("cap"),
             "season4_used": algo.get("used"),
             "season4_roster_size": algo.get("roster_size"),
-            "roster_rule": "From Season 4, a team lists 4 to 6 players besides the captain.",
+            "roster_rule": f"From Season 4, a team lists {ROSTER_MIN} to {ROSTER_MAX} players besides the captain.",
             "roster": algo.get("roster"),
             "sheet_note": algo.get("note"),
             "mvp": "JohnnyNoHands",
@@ -841,7 +841,7 @@ def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_ag
 
     wrap("roster-construction", "moves", ["sheets:s4"], {
         "teams": [{"team": t["team"], "used": t["used"], "cap": t["cap"], "roster_size": t["roster_size"]} for t in teams],
-        "roster_rule": "4 to 6 players besides the captain.",
+        "roster_rule": f"{ROSTER_MIN} to {ROSTER_MAX} players besides the captain.",
         "related_players": [p["gamertag"] for p in signed_with_tags if p.get("gamertag")],
         "related_teams": [t["team"] for t in teams],
         "token_total_used": sum(t["used"] or 0 for t in teams),

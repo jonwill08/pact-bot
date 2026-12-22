@@ -36,6 +36,10 @@ KINDS = ("sign", "release", "trade", "contract_change")
 TX_TYPES = {"sign": ("Signed",), "release": ("Released", "Waived", "Cut"), "trade": ("Trade",),
             "contract_change": ("Re-signed", "Extension", "Option")}
 MONTHS = {m: i + 1 for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"))}
+# Season 4 roster size, not counting the captain: at most 8 players with the captain (Jon, Dec 22).
+# The one place to change it; every check and AI fact reads these. Keep in step with the site's rules.json.
+ROSTER_MIN = 4
+ROSTER_MAX = 7
 DUP_DAYS = 10  # a matching log entry within this many days counts as the same move
 
 
@@ -537,7 +541,7 @@ def warnings(mv: dict, m: dict, league_raw: dict | None = None, today: dt.date |
                                   ("reserves", 2, "{t} would have {n} reserve deals (max 2)"),
                                   ("starters", 3, "{t} would have {n} guaranteed starters (max 3)"),
                                   ("ntc", 2, "{t} would have {n} no-trade clauses (max 2)"),
-                                  ("players", 6, "{t} would have {n} players on the sheet, not counting the captain (max 6)")):
+                                  ("players", ROSTER_MAX, "{t} would have {n} players on the sheet, not counting the captain (max {mx})")):
                 n = la[key]
                 if n > mx and n > lb[key]:
                     out.append(text.format(t=t, n=n, mx=mx))
