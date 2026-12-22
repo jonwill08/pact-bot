@@ -19,14 +19,13 @@ from .editorial_facts import (
     article_problems,
     flatten_allowed,
     interview_quote,
-    packet_for_game,
-    packet_for_moves,
     prompt_for,
     season4_offseason_packets,
     style_problems,
     validate_article,
     without_quotes,
 )
+from .event_columns import event_facts
 from .journalists import desks_for_event, journalist
 from .postgres_state import PostgresState
 
@@ -43,6 +42,7 @@ def load_s4_source() -> dict:
 
 DEFAULT_DESKS = {"algorithm-repeat": "historian", "ivflight-trade": "insider", "remaining-free-agents": "insider", "roster-construction": "analyst", "most-to-prove": "hater", "fraud-watch": "hater", "gm-rankings": "analyst"}
 _GENERATION_LOCK = asyncio.Lock()
+_EVENT_LOCK = asyncio.Lock()
 
 SETTINGS_AUTO_GENERATE = "auto_generate"
 SETTINGS_AUTO_PUBLISH = "auto_publish"
@@ -154,6 +154,16 @@ def max_per_day(env=None) -> int:
         return max(1, min(int(env.get("EDITORIAL_MAX_PER_DAY") or "8"), 24))
     except ValueError:
         return 8
+
+
+def max_automatic_per_day(env=None) -> int:
+    """Kept under the daily limit so a busy game night leaves room for interviews and columns an admin asks for."""
+    env = os.environ if env is None else env
+    try:
+        limit = int(env.get("EDITORIAL_MAX_AUTO_PER_DAY") or "4")
+    except ValueError:
+        limit = 4
+    return max(1, min(limit, max_per_day(env)))
 
 
 def slugify(parts: list[str]) -> str:
@@ -315,15 +325,15 @@ def fallback_article(desk: str, facts: dict) -> dict:
 # Interviews carry far more facts than the offseason angles and ran past 180 seconds at the default (high) effort.
 WRITER_TIMEOUT = 600
 WRITER_EFFORT = "medium"
-INTERVIEW_EFFORT = "low"   # short notes, and code catches the mistakes; medium spent over five minutes on one draft
+ARTICLE_EFFORT = "low"   # short notes, and code catches the mistakes; medium spent over five minutes on one draft
 NO_COMMENTARY = "The AI writer didn't return usable commentary. Nothing was saved, so you can try again."
 
 
 BAD_ARTICLE = "The AI writer's article kept getting quotes or facts wrong. Nothing was saved, so you can try again."
 
 
-async def narrate_interview(desk: str, facts: dict, http: httpx.AsyncClient | None, cfg: llm.AIConfig) -> dict:
-    """The journalist writes the whole article. Code checks every quote, number and claim, and sends it back up to twice.
+async def narrate_article(desk: str, facts: dict, http: httpx.AsyncClient | None, cfg: llm.AIConfig) -> dict:
+    """The journalist writes the whole article, about an interview or an approved game or move. Code checks every quote, number and claim, and sends it back up to twice.
 
     wrong: untrue or unquotable, so that part can't run. stiff: true but reads like a stat sheet, so it's only worth another try."""
     system, user = prompt_for(desk, facts)
@@ -332,9 +342,9 @@ async def narrate_interview(desk: str, facts: dict, http: httpx.AsyncClient | No
         client = http or await stack.enter_async_context(httpx.AsyncClient(timeout=WRITER_TIMEOUT))
         for _ in range(3):
             try:
-                draft = parse_model_json(await llm.complete_text(client, cfg, system, ask, effort=INTERVIEW_EFFORT))
+                draft = parse_model_json(await llm.complete_text(client, cfg, system, ask, effort=ARTICLE_EFFORT))
             except Exception:
-                log.exception("interview article failed")
+                log.exception("article failed")
                 break
             if not draft or not draft["paragraphs"]:
                 continue
@@ -357,7 +367,7 @@ async def narrate_interview(desk: str, facts: dict, http: httpx.AsyncClient | No
                 best = score, parts, wrong, quotes
             if score == (0, 0):
                 break
-            log.info("interview article sent back: %s", {**stiff, **wrong} or "too few quotes")
+            log.info("article sent back: %s", {**stiff, **wrong} or "too few quotes")
             notes = [f"- {k if isinstance(k, str) else f'paragraph {k}'}: {'; '.join([*wrong.get(k, []), *stiff.get(k, [])])}" for k in parts if k in wrong or k in stiff]
             if short_of_quotes:
                 notes.append("- Use at least two of the player's quotes.")
@@ -369,14 +379,14 @@ async def narrate_interview(desk: str, facts: dict, http: httpx.AsyncClient | No
     good = [v for k, v in parts.items() if isinstance(k, int) and k not in wrong]
     # Losing a paragraph is fine. Losing the lead or most of the story isn't.
     if 1 in wrong or len(good) < 3 or quotes < min(2, len(facts["interview"])):
-        log.warning("interview article dropped: %s", wrong)
+        log.warning("article dropped: %s", wrong)
         raise ValueError(BAD_ARTICLE)
-    plain = fallback_article(desk, facts)
+    plain = facts.get("plain") or fallback_article(desk, facts)
     article = {"headline": plain["headline"] if "headline" in wrong else parts["headline"], "dek": plain["dek"] if "dek" in wrong else parts["dek"],
                "paragraphs": [{"kind": "fact", "text": t} for t in [*good, facts["sample_size"]]]}
     errors = validate_article(article, facts, desk)
     if errors:
-        log.warning("interview article dropped: %s", errors)
+        log.warning("article dropped: %s", errors)
         raise ValueError(BAD_ARTICLE)
     return {**article, "desk": desk, "journalist_id": journalist(desk)["id"]}
 
@@ -386,8 +396,8 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
     """require_ai: raise instead of returning a facts-only column when the AI writer is on but gave nothing usable."""
     cfg = cfg or llm.load_config()
     draft = None
-    if cfg.enabled and facts.get("kind") == "interview":
-        return await narrate_interview(desk, facts, http, cfg)
+    if cfg.enabled and (facts.get("kind") == "interview" or facts.get("notes")):
+        return await narrate_article(desk, facts, http, cfg)
     if cfg.enabled:
         system, user = prompt_for(desk, facts)
         own = http is None
@@ -496,6 +506,16 @@ class EditorialStore:
                 "SELECT count(*) FROM pact_private.editorial_articles "
                 "WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'America/New_York') "
                 "AT TIME ZONE 'America/New_York'")
+            return int((await cur.fetchone())[0])
+
+    async def automatic_today(self) -> int:
+        """Drafts nobody asked for: the ones an approved game or move started."""
+        async with self.db.connection() as conn:
+            cur = await conn.execute(
+                "SELECT count(*) FROM pact_private.editorial_articles "
+                "WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'America/New_York') "
+                "AT TIME ZONE 'America/New_York' AND EXISTS "
+                "(SELECT 1 FROM unnest(source_event_ids) e WHERE e LIKE 'game:%' OR e LIKE 'move:%')")
             return int((await cur.fetchone())[0])
 
     async def find_article(self, journalist_id: str, fact_hash: str) -> dict | None:
@@ -621,43 +641,31 @@ async def rewrite_draft(slug: str, desk: str, facts: dict, store: EditorialStore
     return {**row, "slug": slug} if await store.replace_draft(slug, row) else None
 
 
-async def maybe_after_event(kind: str, payload: dict, league_raw: dict | None = None) -> list[dict]:
-    """Called after a confirmed save. Never raises. No-op unless auto-generate is on."""
+async def maybe_after_event(kind: str, payload: dict, league=None) -> list[dict]:
+    """Called after a confirmed save. Never raises. No-op unless auto-generate is on. Drafts wait for an admin.
+
+    league: the bot's League. A story the AI can't write is skipped, never replaced with a stock column."""
     try:
-        if not auto_generate_enabled():
+        if not auto_generate_enabled() or league is None:
             return []
         store = EditorialStore()
-        if not store.db.configured:
+        if not store.db.configured or not llm.load_config().enabled:
             return []
-        db_flag = await store.setting(SETTINGS_AUTO_GENERATE, False)
-        if not _bool_setting(db_flag, False):
-            return []
-        if store.db.configured:
-            try:
-                if await store.count_today() >= max_per_day():
-                    log.info("editorial daily cap reached")
-                    return []
-            except Exception:
-                log.exception("editorial cap check failed")
-                return []
-        desks = desks_for_event(kind)[: max_per_event()]
-        facts = None
-        season = payload.get("season") or "s4"
-        revision = payload.get("revision")
-        if kind == "game" and payload.get("game") and payload["game"].get("id") is not None:
-            facts = packet_for_game(payload["game"], season, revision, league_raw)
-        elif kind == "moves" and payload.get("moves"):
-            facts = packet_for_moves(payload["moves"], season, revision, payload.get("pid"))
-        if not facts:
+        if not _bool_setting(await store.setting(SETTINGS_AUTO_GENERATE, False), False):
             return []
         out = []
-        for desk in desks:
-            if await store.count_today() >= max_per_day():
-                break
-            try:
-                out.append(await generate_for_facts(desk, facts, store=store))
-            except Exception:
-                log.exception("editorial draft failed (%s)", desk)
+        async with _EVENT_LOCK:  # several approvals in a row must each see the last one's draft in the count
+            facts = event_facts(league, kind, payload)
+            for desk in desks_for_event(kind)[: max_per_event()] if facts else ():
+                if await store.automatic_today() >= max_automatic_per_day():
+                    log.info("automatic column skipped: %d a day is the limit", max_automatic_per_day())
+                    break
+                try:
+                    row = await generate_for_facts(desk, facts, store=store, require_ai=True)
+                    log.info("automatic column %s: %s", "already there" if row.get("duplicate") else "ready for review", row.get("slug"))
+                    out.append(row)
+                except Exception:
+                    log.exception("editorial draft failed (%s)", desk)
         return out
     except Exception:
         log.exception("editorial after-event failed")
