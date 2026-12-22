@@ -417,6 +417,7 @@ async def persist_sheet(conn, season: str, before: dict, after: dict) -> None:
     by_name, _ = await _team_maps(conn, season)
     captains = after.get("CAPT3") or {}
     previous_team: dict[str, str] = {}
+    unchanged: dict[str, tuple[str, list]] = {}
     confirmed = set()
     for team in M.book(before):
         tid = by_name.get(team["team"])
@@ -424,6 +425,8 @@ async def persist_sheet(conn, season: str, before: dict, after: dict) -> None:
             continue
         for row in team.get("rows") or []:
             key = M.norm(row[1] or row[0])
+            if key and (key not in unchanged or M.active(row)):
+                unchanged[key] = (tid, row)
             if key and M.active(row):
                 previous_team[key] = tid
                 if key in team.get("_confirmed_benches", ()):
@@ -457,6 +460,9 @@ async def persist_sheet(conn, season: str, before: dict, after: dict) -> None:
 
     seen_players: set[str] = set()
     for key, (tid, row) in chosen.items():
+        # Leave everyone else's contract alone: a sheet row carries less than the table (review flags, clauses).
+        if unchanged.get(key) == (tid, row):
+            continue
         gamertag = row[1] or row[0]
         player_id = await _player_id_for(conn, str(gamertag), str(row[0] or gamertag))
         seen_players.add(player_id)
@@ -732,11 +738,24 @@ async def apply_database_moves(agent, change: dict, approver: str):
         return res
 
     if res.committed:
+        await refresh_agent_sheet(agent)
         try:
             await retry_league_notifications(url, notifier=getattr(agent, "league_notifier", None))
         except Exception:
             log.exception("league notification delivery delayed; move stays applied")
     return res
+
+
+async def refresh_agent_sheet(agent) -> None:
+    """Point the bot's previews and its roster, contract and transaction answers at the saved league sheet."""
+    from .transactions import _store
+    try:
+        sheet = await _store(agent).get(force=True)
+        use = getattr(agent.league, "use_sheet", None)
+        if use:
+            use(sheet)
+    except Exception:
+        log.exception("couldn't refresh the league sheet; answers may be behind until the next refresh")
 
 
 async def retry_league_notifications(url: str | None = None, notifier=None, limit: int = 50) -> dict:
