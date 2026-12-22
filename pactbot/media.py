@@ -1,0 +1,375 @@
+"""Player media questions: a Pact Network journalist asks, the player answers, and a column quotes the answers.
+
+An admin starts it with /media-questions or by tagging the bot. The questions go up in that channel with an Answer
+button only the named player can use. Answers are kept in private state (media.json), then a column that quotes them
+is drafted into the editorial review queue. Nothing reaches the site until an admin publishes that draft.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+from dataclasses import replace
+
+import discord
+import httpx
+from discord import app_commands
+
+from . import editorial, journalists, llm
+from .editorial_facts import FORBIDDEN_HINTS, HATER_OFF_LIMITS, packet_for_interview, player_background, question_problem
+from .journalists import journalist
+from .state import StateError
+
+log = logging.getLogger("pactbot.media")
+
+PATH = "media.json"
+MAX_QUESTIONS = 5  # Discord allows five boxes in one form
+MAX_ANSWER = 300
+MAX_TOPIC = 200
+KEEP = 100         # interviews kept in private state; a drafted column carries its own copy of the answers
+DEFAULT_DESK = "reporter"
+CONSENT = "Your answers may be quoted on the league site after an admin approves them."
+STORAGE_DOWN = "Private bot storage is unavailable, so answers couldn't be saved. Nothing was posted. Try again later."
+QUIET = discord.AllowedMentions.none()
+
+
+def clean_answer(text: str) -> str:
+    """One line, no control characters, and no double quotes, since the column puts its own around the answer."""
+    text = re.sub(r'["“”]', "'", text or "")
+    text = "".join(" " if ord(c) < 32 or 127 <= ord(c) < 160 else c for c in text)
+    return re.sub(r"\s+", " ", text).strip()[:MAX_ANSWER]
+
+
+def shorten(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
+def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tuple[str, str]:
+    j = journalist(desk)
+    system = (
+        f"{j['voice']}\n\n"
+        "THE JOB\n"
+        f"You are at a press conference with {facts['player']}. Write {count} questions to ask them, in your own voice. "
+        "Return JSON only: {\"questions\": [\"...\"]}.\n\n"
+        "HOW TO ASK\n"
+        "- One question each, at most 15 words, ending in a question mark. Talk to the player as you.\n"
+        "- Make each one about this player: their numbers, awards, team, contract or last game. Nothing you could ask anybody.\n"
+        "- Ask things that can't be answered yes or no. Cover different ground each time and save the toughest for last.\n\n"
+        "RULES (a question that breaks one is thrown away)\n"
+        "- Every number and every claim must come from FACTS or TOPIC. Don't invent events, quotes, beef or feelings.\n"
+        "- No quotation marks. Basketball and league business only, nothing about real lives. No profanity and no slurs.\n"
+        f"- Never use these words: {', '.join(FORBIDDEN_HINTS + HATER_OFF_LIMITS)}."
+    )
+    user = "FACTS\n" + json.dumps(facts, indent=2, ensure_ascii=True)
+    if topic:
+        user += "\n\nTOPIC (what the league admin wants asked about)\n" + topic
+    return system, user
+
+
+def parse_questions(text: str, facts: dict, topic: str, count: int) -> list[str]:
+    data = editorial.parse_model_json(text) or {}
+    out: list[str] = []
+    for q in data.get("questions") or []:
+        q = re.sub(r"\s+", " ", q).strip() if isinstance(q, str) else ""
+        if not q or q in out:
+            continue
+        problem = question_problem(q, {**facts, "topic": topic})
+        if problem:
+            log.info("media question dropped: %s", problem)
+            continue
+        out.append(q)
+    return out[:count]
+
+
+async def write_questions(cfg: llm.AIConfig, desk: str, facts: dict, count: int, topic: str = "") -> list[str]:
+    """The quick chat model writes them; the main model steps in if it can't. Empty when neither gave usable ones."""
+    system, user = question_prompt(desk, facts, count, topic)
+    best: list[str] = []
+    async with httpx.AsyncClient(timeout=editorial.WRITER_TIMEOUT) as http:
+        for model in dict.fromkeys(m for m in (cfg.chat_model, cfg.model) if m):
+            try:
+                got = parse_questions(await llm.complete_text(http, replace(cfg, model=model), system, user), facts, topic, count)
+            except Exception:
+                log.exception("media questions failed (%s)", model)
+                continue
+            best = max(best, got, key=len)
+            if len(best) == count:
+                break
+    return best
+
+
+def post_text(s: dict) -> str:
+    j = journalist(s["desk"])
+    lines = [f"🎙️ **{j['name']}** of {j['column']} has questions for <@{s['player_id']}>", ""]
+    lines += [f"{i}. {discord.utils.escape_markdown(q)}" for i, q in enumerate(s["questions"], 1)]
+    lines.append("")
+    if s["status"] == "open":
+        lines.append(f"Press **Answer** to reply. Skip any you don't like. {CONSENT}")
+    else:
+        lines.append(f"✅ **{discord.utils.escape_markdown(s['player'])}** answered {len(s['answers'])} of {len(s['questions'])}. " + {
+            "answered": f"{j['name']} is writing the column. If it doesn't show up in a few minutes, an admin can press **Write the column**.",
+            "drafted": "The column is waiting for an admin to approve it.",
+        }[s["status"]])
+    return "\n".join(lines)
+
+
+class AnswerForm(discord.ui.Modal):
+    def __init__(self, media: "Media", mid: int, session: dict):
+        super().__init__(title=shorten(f"{journalist(session['desk'])['name']} wants to know", 45), timeout=3600)
+        self.media, self.mid = media, mid
+        self.boxes = []
+        for i, q in enumerate(session["questions"], 1):
+            # Discord caps the label at 45 characters, so the box itself carries more of the question.
+            box = discord.ui.TextInput(label=shorten(f"{i}. {q}", 45), placeholder=shorten(q, 100), required=False,
+                                       style=discord.TextStyle.paragraph, max_length=MAX_ANSWER)
+            self.boxes.append(box)
+            self.add_item(box)
+
+    async def on_submit(self, inter: discord.Interaction) -> None:
+        await self.media.submit(inter, self.mid, [b.value for b in self.boxes])
+
+
+class AnswerView(discord.ui.View):
+    """Fixed ids and no timeout, so the button keeps working after the bot restarts."""
+
+    def __init__(self, media: "Media"):
+        super().__init__(timeout=None)
+        self.media = media
+
+    @discord.ui.button(label="Answer", emoji="🎤", style=discord.ButtonStyle.primary, custom_id="media:answer")
+    async def answer(self, inter: discord.Interaction, _button) -> None:
+        await self.media.open_form(inter)
+
+
+class WriteView(discord.ui.View):
+    def __init__(self, media: "Media"):
+        super().__init__(timeout=None)
+        self.media = media
+
+    @discord.ui.button(label="Write the column", style=discord.ButtonStyle.secondary, custom_id="media:write")
+    async def write(self, inter: discord.Interaction, _button) -> None:
+        await self.media.write_pressed(inter)
+
+
+class Media:
+    def __init__(self, agent, league, is_admin):
+        self.agent, self.league, self.is_admin = agent, league, is_admin
+        self.sessions: dict[str, dict] = {}
+        self.lock = asyncio.Lock()
+        self.tasks: set = set()
+        self.writing: set[int] = set()
+
+    # ---------------- storage ----------------
+    async def load(self) -> None:
+        """Raises StateError when private storage can't be read."""
+        data = await self.agent.get_state(PATH)
+        self.sessions = dict(data.get("sessions") or {})
+
+    async def _update(self, mid: int, change) -> dict | None:
+        """Apply change(current session or None) -> new session or None (leave it alone), on freshly read state."""
+        async with self.lock:
+            for _ in range(2):  # once more if another copy of the bot saved in between
+                await self.load()
+                new = change(self.sessions.get(str(mid)))
+                if new is None:
+                    return None
+                rows = {**self.sessions, str(mid): new}
+                for old in sorted(rows, key=int)[:-KEEP]:
+                    rows.pop(old)
+                if await self.agent.put_state(PATH, {"sessions": rows}, "PactBot media questions"):
+                    self.sessions = rows
+                    return new
+            raise StateError("conflict", PATH, op="write")
+
+    async def session(self, mid: int) -> dict | None:
+        if str(mid) not in self.sessions:
+            async with self.lock:
+                await self.load()
+        return self.sessions.get(str(mid))
+
+    # ---------------- asking ----------------
+    async def ask(self, channel, user, desk: str | None = None, topic: str = "", count: int = MAX_QUESTIONS,
+                  by: str = "") -> str:
+        """Write the questions and post them for `user`. Returns "" when they're up, else what went wrong."""
+        desk = desk or DEFAULT_DESK
+        if desk not in journalists.DESKS:
+            return "Unknown journalist. Pick " + ", ".join(journalists.DESKS) + "."
+        if getattr(user, "bot", False):
+            return "Bots don't do interviews. Pick a player."
+        if not self.agent.ai.enabled:
+            return "The AI writer isn't set up, so there's nobody to write the questions."
+        self.league.maybe_refresh()
+        await self.agent.ids.load()
+        tag = self.agent.ids.gamertag(user)
+        if not tag:
+            return (f"I don't know {user.display_name}'s gamertag yet. An admin can tag me with who they are, "
+                    "then ask again.")
+        try:
+            async with self.lock:
+                await self.load()
+        except StateError:
+            return STORAGE_DOWN
+        topic = clean_answer(topic)[:MAX_TOPIC]
+        facts = player_background(self.league, tag)
+        questions = await write_questions(self.agent.ai, desk, facts, max(1, min(int(count or MAX_QUESTIONS), MAX_QUESTIONS)), topic)
+        if not questions:
+            return "The AI writer didn't come back with usable questions. Nothing was posted, so you can try again."
+        s = {"player": tag, "player_id": user.id, "desk": desk, "questions": questions, "answers": [], "facts": facts,
+             "status": "open", "by": by, "asked": discord.utils.utcnow().isoformat()}
+        try:
+            posted = await channel.send(post_text(s), view=AnswerView(self),
+                                        allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=user.id)], everyone=False, roles=False))
+        except discord.Forbidden:
+            return "I don't have permission to post in that channel."
+        try:
+            await self._update(posted.id, lambda _old: s)
+        except StateError:
+            try:
+                await posted.delete()
+            except discord.HTTPException:
+                log.warning("couldn't take down media questions that weren't saved")
+            return STORAGE_DOWN
+        return ""
+
+    async def ask_from_chat(self, msg: discord.Message, a: dict) -> str:
+        """The media_questions chat tool."""
+        if getattr(msg, "guild", None) is None:
+            return "Media questions have to be posted in a server channel the player can see, not in a DM."
+        name = str(a.get("player") or "")
+        user = await self.agent.find_person(msg, name)
+        if user is None:
+            await self.agent.ids.load()
+            q = name.strip().lstrip("@").casefold()
+            tag = next((t for t in self.league.all_players() if t.casefold() == q), None) or \
+                next((t for n, t in self.league.raw.get("aliases", {}).items() if n.casefold() == q), None)
+            known = self.agent.ids.people().get(tag)
+            if known:
+                try:
+                    user = await msg.guild.fetch_member(int(known[0]))
+                except discord.HTTPException:
+                    user = None
+        if user is None:
+            return f"Couldn't find {name or 'that player'}'s Discord account. Ask the admin to @ them in the request."
+        return await self.ask(msg.channel, user, a.get("desk"), str(a.get("topic") or ""), a.get("count") or MAX_QUESTIONS, msg.author.name)
+
+    async def nudge(self, msg: discord.Message) -> bool:
+        """Someone typed a reply under the questions instead of pressing Answer. Point them at the button."""
+        ref = getattr(msg, "reference", None)
+        s = self.sessions.get(str(getattr(ref, "message_id", None)))
+        if not s or s["status"] != "open" or msg.author.id != s["player_id"]:
+            return False
+        await msg.reply("Press the **Answer** button under the questions so I can save your answers.", mention_author=False)
+        return True
+
+    # ---------------- answering ----------------
+    async def open_form(self, inter: discord.Interaction) -> None:
+        try:
+            s = await self.session(inter.message.id)
+        except StateError:
+            await inter.response.send_message("I can't reach my notes right now. Try again in a minute.", ephemeral=True)
+            return
+        if s is None:
+            await inter.response.send_message("I don't have these questions on file anymore. Ask an admin for new ones.", ephemeral=True)
+        elif inter.user.id != s["player_id"]:
+            await inter.response.send_message(f"These questions are for <@{s['player_id']}>.", ephemeral=True, allowed_mentions=QUIET)
+        elif s["status"] != "open":
+            await inter.response.send_message("You already answered these.", ephemeral=True)
+        else:
+            await inter.response.send_modal(AnswerForm(self, inter.message.id, s))
+
+    async def submit(self, inter: discord.Interaction, mid: int, values: list[str]) -> None:
+        await inter.response.defer(ephemeral=True, thinking=True)
+
+        def save(s: dict | None) -> dict | None:
+            if s is None or s["status"] != "open" or inter.user.id != s["player_id"]:
+                return None
+            pairs = [{"question": q, "answer": clean_answer(v)} for q, v in zip(s["questions"], values)]
+            answers = [p for p in pairs if p["answer"]]
+            return {**s, "answers": answers, "status": "answered", "answered": discord.utils.utcnow().isoformat()} if answers else None
+
+        if not any(clean_answer(v) for v in values):
+            await inter.followup.send("You left every box empty, so nothing was saved. Press **Answer** again when you're ready.", ephemeral=True)
+            return
+        try:
+            s = await self._update(mid, save)
+        except StateError:
+            typed = "\n".join(f"{i}. {discord.utils.escape_markdown(v)}" for i, v in enumerate(values, 1) if v.strip())
+            await inter.followup.send(shorten("Couldn't save your answers. Copy them and press **Answer** again in a minute.\n\n" + typed, 1990),
+                                      ephemeral=True, allowed_mentions=QUIET)
+            return
+        if s is None:
+            await inter.followup.send("These were already answered.", ephemeral=True)
+            return
+        await inter.followup.send("Saved. An admin reads the column before it goes on the site.", ephemeral=True)
+        await self._refresh_post(inter.message, s)
+        task = asyncio.create_task(self.write_column(inter.message, mid))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    async def _refresh_post(self, message, s: dict) -> None:
+        view = {"open": AnswerView, "answered": WriteView}.get(s["status"])
+        try:
+            await message.edit(content=post_text(s), view=view(self) if view else None, allowed_mentions=QUIET)
+        except discord.HTTPException:
+            log.warning("couldn't update the media questions post")
+
+    # ---------------- the column ----------------
+    async def write_column(self, message, mid: int) -> str:
+        """Draft the column for review. Returns what to tell an admin. Never raises: the answers stay saved either way."""
+        if mid in self.writing:
+            return "That column is already being written. Give it a few minutes."
+        self.writing.add(mid)
+        try:
+            s = await self.session(mid)
+            if s is None or s["status"] == "open":
+                return "There are no saved answers for that post."
+            if s["status"] == "drafted":
+                await self._refresh_post(message, s)
+                return "That column is already written and waiting for approval."
+            facts = packet_for_interview(s, mid, self.league.recording)
+            row = await editorial.generate_for_facts(s["desk"], facts, store=editorial.EditorialStore(), cfg=self.agent.ai, require_ai=True)
+            done = await self._update(mid, lambda cur: {**(cur or s), "status": "drafted", "slug": row["slug"]})
+            await self._refresh_post(message, done)
+            return f"Drafted for review: **{row['headline']}** · `{row['slug']}`"
+        except ValueError as e:
+            log.warning("media column not written: %s", e)
+            return str(e)[:300]
+        except Exception:
+            log.exception("media column failed")
+            return "The column couldn't be written. The answers are still saved, so you can try again."
+        finally:
+            self.writing.discard(mid)
+
+    async def write_pressed(self, inter: discord.Interaction) -> None:
+        if not self.is_admin(inter.user):
+            await inter.response.send_message("League admins only.", ephemeral=True)
+            return
+        await inter.response.defer(ephemeral=True, thinking=True)
+        await inter.followup.send(await self.write_column(inter.message, inter.message.id), ephemeral=True, allowed_mentions=QUIET)
+
+
+def setup(tree: app_commands.CommandTree, client: discord.Client, guild: discord.Object, asker, league) -> Media:
+    media = Media(asker.agent, league, asker.ok)
+    asker.agent.media = media
+    client.add_view(AnswerView(media))
+    client.add_view(WriteView(media))
+
+    @tree.command(name="media-questions", description="Ask a player press conference questions they can answer here (admin)", guild=guild)
+    @app_commands.describe(player="Who has to answer", topic="Optional: what to ask about",
+                           desk="Who asks (default Tess Harlan)", count="How many questions, 1 to 5 (default 5)")
+    @app_commands.choices(desk=[app_commands.Choice(name=f"{j['name']} ({j['title']})", value=j["desk"]) for j in journalists.JOURNALISTS])
+    async def media_questions(inter: discord.Interaction, player: discord.Member, topic: app_commands.Range[str, 1, MAX_TOPIC] | None = None,
+                              desk: str | None = None, count: app_commands.Range[int, 1, MAX_QUESTIONS] = MAX_QUESTIONS):
+        if not asker.ok(inter.user):
+            await inter.response.send_message("League admins only.", ephemeral=True)
+            return
+        await inter.response.defer(ephemeral=True, thinking=True)
+        try:
+            problem = await media.ask(inter.channel, player, desk, topic or "", count, inter.user.name)
+        except Exception:
+            log.exception("/media-questions failed")
+            problem = "Something went wrong. The error is in the bot logs."
+        await inter.followup.send(problem or "The questions are up.", ephemeral=True, allowed_mentions=QUIET)
+
+    return media

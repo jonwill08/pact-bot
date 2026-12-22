@@ -53,12 +53,15 @@ async def run() -> None:
     else:
         log.info("@mention answers off (set XAI_API_KEY (or ANTHROPIC_API_KEY with AI_PROVIDER=anthropic) and ALLOWED_USERNAMES or ALLOWED_USER_IDS to turn on)")
 
-    watcher = None
+    watcher = media = None
     if asker.enabled:
         from .transactions import Watcher, setup as tx_setup, watching
         watcher = Watcher(asker.agent, asker.ok)
         tx_setup(tree, guild, watcher)
         log.info("#transactions watcher %s", "on" if watching() else "off (TRANSACTIONS_WATCH=0)")
+
+        from . import media as media_questions
+        media = media_questions.setup(tree, client, guild, asker, league)
 
     @client.event
     async def on_message(message: discord.Message):
@@ -70,6 +73,12 @@ async def run() -> None:
                     return
             except Exception:
                 log.exception("transactions watcher failed")
+        if media is not None:
+            try:
+                if await media.nudge(message):
+                    return
+            except Exception:
+                log.exception("media questions reply failed")
         await asker.handle(message)
 
     @client.event
@@ -142,6 +151,11 @@ async def run() -> None:
     async def on_ready():
         synced = await tree.sync(guild=guild)
         log.info("Logged in as %s; synced %d slash commands", client.user, len(synced))
+        if media is not None:
+            try:
+                await media.load()  # so the Answer button opens its form without waiting on the database
+            except StateError:
+                log.warning("media questions not loaded yet; they load on first use")
 
     tasks = [client.start(token), digest_loop(), league_sheet_loop()]
     from .editorial_http import install
