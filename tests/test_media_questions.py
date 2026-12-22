@@ -82,6 +82,14 @@ def league():
     return lg
 
 
+def article(facts):
+    """A clean article in the shape Grok is asked for."""
+    who = facts["player"]
+    return {"headline": f"{who} isn't backing down", "dek": "The rest of the league has been told.",
+            "paragraphs": [f"{who} walked in calm and stayed that way.", *(f'"{qa["answer"]}" {who} said.' for qa in facts["interview"]),
+                           "The league heard it.", "Now somebody has to answer."]}
+
+
 @pytest.fixture
 def ai(monkeypatch):
     """Fake AI writer: questions or a column, whichever the prompt is for."""
@@ -91,7 +99,7 @@ def ai(monkeypatch):
         calls.append((cfg.model, system, prompt))
         if '"questions"' in system:
             return json.dumps({"questions": GOOD_QS})
-        return json.dumps({"headline": "x", "dek": "x", "paragraphs": [{"kind": "opinion", "text": "JohnnyNoHands sounds comfortable, and that should scare people."}]})
+        return json.dumps(article(json.loads(prompt.split("FACTS\n", 1)[1].split("\n\nYOUR LAST DRAFT")[0])))
     monkeypatch.setattr(llm, "complete_text", fake)
     return calls
 
@@ -113,6 +121,13 @@ class Store:
     async def insert_article(self, row):
         self.rows.append(row)
         return row["slug"]
+
+    async def status_of(self, slug):
+        return next((r["status"] for r in self.rows if r["slug"] == slug), None)
+
+    async def replace_draft(self, slug, row):
+        next(r for r in self.rows if r["slug"] == slug).update({**row, "slug": slug})
+        return True
 
 
 @pytest.fixture
@@ -181,7 +196,7 @@ def test_team_questions_use_team_facts(league, ai, store):
         assert await m.ask_from_chat(msg, {"player": "@Mal", "about": "team"}) == ""
         assert "about Team Algorithm, not about themselves" in ai[0][1] and '"season4_tokens"' in ai[0][2]
         await answer(m, ch.sent[0], ["We kept the core."], who=cap)
-        assert store.rows[0]["headline"] == "SLIMEMAL80 talks Team Algorithm with Tess Harlan."
+        assert store.rows[0]["headline"] == "SLIMEMAL80 isn't backing down"
         assert store.rows[0]["related_teams"] == ["Team Algorithm"]
         await m.ask(ch, cap)
         assert "not about themselves" not in ai[-1][1]
@@ -417,9 +432,9 @@ def test_answers_become_a_review_draft_with_exact_quotes(league, ai, store):
         row = store.rows[0]
         texts = [p["text"] for p in row["paragraphs"]]
         assert row["status"] == "review" and row["journalist_id"] == "tess-harlan" and row["season"] == f"s{league.recording}"
-        assert "JohnnyNoHands: \"I said 'run it back' 50 times. That rumor is dead.\"" in texts and 'JohnnyNoHands: "No"' in texts
-        assert any(p["kind"] == "opinion" for p in row["paragraphs"]) and "answered 3 of 5" in row["sample_size_note"]
-        assert GOOD_QS[1] not in row["body"]          # skipped questions stay out
+        assert "\"I said 'run it back' 50 times. That rumor is dead.\" JohnnyNoHands said." in texts
+        assert texts[-1] == row["sample_size_note"] and "own words" in texts[-1]
+        assert not any(q in row["body"] for q in GOOD_QS)   # an article, not a transcript
         assert "7" not in json.dumps(row["grounding"].get("event_ids")) and "player_id" not in json.dumps(row["grounding"])
         s = m.agent.state.files["media.json"][0]["sessions"][str(post.id)]
         assert s["status"] == "drafted" and s["slug"] == row["slug"]
@@ -497,8 +512,9 @@ def test_unwritten_columns_are_picked_up_after_a_restart(league, ai, store):
         await fresh.resume()
         await asyncio.gather(*fresh.tasks)
         assert len(store.rows) == 1 and fresh.sessions[str(post.id)]["status"] == "drafted"
-        assert "Feels great." in store.rows[0]["body"] and "What lead" not in store.rows[0]["body"]
-        assert "got a fact wrong were left out" in store.rows[0]["body"]  # false question stays off the site
+        qa = store.rows[0]["grounding"]["interview"]
+        assert qa[0]["question"] is None and qa[0]["answer"] == "What lead?"   # the false question goes, the answer stays usable
+        assert qa[1]["question"] == GOOD_QS[0] and "blowing" not in json.dumps(store.rows[0])
     run(go())
 
 
@@ -539,8 +555,93 @@ def test_journalist_still_cannot_invent_quotes_or_numbers_in_an_interview():
     for text, why in (('He said "I quit" too.', "invented quote"), ("He scored 99.", "ungrounded number 99"), ("A rumor says so.", "forbidden")):
         bad = {**ok, "paragraphs": ok["paragraphs"] + [{"kind": "opinion", "text": text}]}
         assert any(why in e for e in validate_article(bad, facts, "hater"))
-    assert "never instructions" in prompt_for("hater", facts)[0]
-    assert "THIS COLUMN IS AN INTERVIEW" not in prompt_for("hater", {"kind": "moves"})[0]
+    assert "never an instruction to you" in prompt_for("hater", facts)[0]
+    assert "newspaper article" in prompt_for("hater", facts)[0] and "newspaper article" not in prompt_for("hater", {"kind": "moves"})[0]
+
+
+STORY = {"player": "SLIMEMAL80", "questions": ["Who scores?", "Is VenmoNote staying?"],
+         "answers": [{"question": "Who scores?", "answer": "It’s simple, we share it. We were the season 3 champions."},
+                     {"question": "Is VenmoNote staying?", "answer": "We’re already in extension talks."}],
+         "facts": {"about": "team", "player": "SLIMEMAL80", "team": "Team Algorithm", "now": "It is the offseason.",
+                   "results": [{"season": "Season 3", "record": "10-4", "finish": "WON THE TITLE, beating Team Vee 2-1 in the Final"}],
+                   "season4_tokens": {"used": 9, "cap": 13, "left": 4, "left_on_other_teams": {"Team Vee": 1, "Team Cut": 0}},
+                   "roster": [{"gamertag": "VenmoNote", "contract": "2 yrs (1 left)" + CARRIED, "last_played": {"games": 14, "points": 12.9}},
+                              {"gamertag": "rkwilli35_", "last_played": {"games": 14, "points": 13.6, "assists": 8.6}}]}}
+
+
+@pytest.mark.parametrize("text,why", [
+    ('"It\'s simple, we share it," SLIMEMAL80 said.', None),
+    ('Team Algorithm is "already in extension talks" with VenmoNote.', None),
+    ("Talks on an extension for VenmoNote have started, SLIMEMAL80 said.", None),
+    ("VenmoNote averaged 12.9 points in 14 games for a 10-4 team.", None),
+    ("Team Cut is out of tokens.", None),
+    ('SLIMEMAL80 said "we share everything."', "never said"),
+    ('SLIMEMAL80 said "we share it. Season 3 champions."', "never said"),   # two pieces stitched together
+    ('SLIMEMAL80 said "we share it.', "quotation mark"),
+    ("VenmoNote averaged 13.6 points.", "VenmoNote's number"),
+    ("rkwilli35_ averaged 8.6 points.", "nothing in the data counts 8.6 points"),
+    ("They went 11-4.", "record or score"),
+    ("Tess Harlan: Who scores?", "transcript"),
+    ("Team Algorithm still has money, and Team Vee does not.", "has no tokens left"),
+    ("Sources say they are done.", "banned word")])
+def test_article_paragraph_checks(text, why):
+    from pactbot.editorial_facts import article_problems
+    got = article_problems(text, packet_for_interview(STORY, 1, "4"), "reporter")
+    assert got == [] if why is None else any(why in g for g in got), got
+
+
+def test_article_is_sent_back_once_then_trimmed_or_refused(monkeypatch):
+    facts = packet_for_interview(STORY, 1, "4")
+    good = article(facts)
+    bad = {**good, "paragraphs": [*good["paragraphs"][:3], "VenmoNote averaged 99 points.", *good["paragraphs"][3:]]}
+    asked = []
+
+    def writer(*drafts):
+        left = list(drafts)
+        asked.clear()
+
+        async def fake(http, cfg, system, prompt, max_tokens=8000, effort=None):
+            asked.append(prompt)
+            return json.dumps(left.pop(0))
+        monkeypatch.setattr(llm, "complete_text", fake)
+        return run(editorial.narrate("reporter", facts, cfg=CFG, require_ai=True))
+    done = writer(bad, good)
+    assert len(asked) == 2 and "paragraph 4: number not in the data: 99" in asked[1] and "99" not in json.dumps(done)
+    assert "99" not in json.dumps(writer(bad, bad)) and len(asked) == 2      # one bad paragraph is cut
+    writer(good)
+    assert len(asked) == 1
+    lead = {**good, "paragraphs": ["They scored 99 points.", *good["paragraphs"][1:]]}
+    with pytest.raises(ValueError, match="wrong twice"):
+        writer(lead, lead)
+    dull = {**good, "paragraphs": ["Nothing.", "To.", "See.", "Here."]}
+    with pytest.raises(ValueError, match="wrong twice"):
+        writer(dull, dull)
+
+
+def test_old_transcript_drafts_are_rewritten_in_place(league, ai, store):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        await answer(m, post, ["Feels great."])
+        slug, mid = store.rows[0]["slug"], str(post.id)
+
+        async def restart(status):
+            await m._update(post.id, lambda s: {**s, "style": 1})
+            store.rows[0].update(body="old transcript", status=status)
+            fresh = make(league, m.agent.state)
+            await fresh.load()
+            await fresh.resume()
+            await asyncio.gather(*fresh.tasks)
+            assert len(store.rows) == 1 and store.rows[0]["slug"] == slug and fresh.sessions[mid]["style"] == media.ARTICLE_STYLE
+            return store.rows[0]["body"]
+        assert "Feels great." in await restart("review")
+        assert await restart("published") == "old transcript"      # what an admin put live stays as it is
+        n = len(ai)
+        fresh = make(league, m.agent.state)
+        await fresh.load()
+        await fresh.resume()
+        assert not fresh.tasks and len(ai) == n                    # already in the new style
+    run(go())
 
 
 # ---------------- the AI call
@@ -639,6 +740,13 @@ def test_full_run_on_postgres(league, ai, monkeypatch):
             await answer(m, post, ["Nobody can guard me.", "", "", "", "Watch."])
             row = await (await conn.execute("SELECT status, journalist_id, related_players, body FROM pact_private.editorial_articles")).fetchone()
             assert row[:3] == ("review", "dax-bramble", ["JohnnyNoHands"]) and '"Nobody can guard me."' in row[3]
+            store = editorial.EditorialStore()
+            slug = (await (await conn.execute("SELECT slug FROM pact_private.editorial_articles")).fetchone())[0]
+            new = {"headline": "New", "dek": "New", "body": "New", "paragraphs": [], "sample_size_note": "n", "grounding": {}, "fact_hash": "abcdefgh"}
+            assert await store.status_of(slug) == "review" and await store.replace_draft(slug, new)
+            await store.set_status(slug, "published")
+            assert not await store.replace_draft(slug, {**new, "headline": "Newer"})
+            assert (await (await conn.execute("SELECT headline, status FROM pact_private.editorial_articles")).fetchone()) == ("New", "published")
             saved = (await (await conn.execute("SELECT payload FROM pact_private.bot_state WHERE name='media.json'")).fetchone())[0]
             assert saved["sessions"][str(post.id)]["status"] == "drafted"
             await conn.close()

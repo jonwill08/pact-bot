@@ -32,6 +32,7 @@ MAX_TOPIC = 200
 KEEP = 100         # interviews kept in private state; a drafted column carries its own copy of the answers
 DEFAULT_DESK = "reporter"
 QUESTION_TIMEOUT = 90  # an admin is waiting in chat
+ARTICLE_STYLE = 2      # bump it to have recent unpublished interview columns written again
 RESUME_DAYS = 3        # unwritten columns this recent are picked up again when the bot starts
 CONSENT = "Your answers may be quoted on the league site after an admin approves them."
 STORAGE_DOWN = "Private bot storage is unavailable, so answers couldn't be saved. Nothing was posted. Try again later."
@@ -392,13 +393,14 @@ class Media:
             return None
 
     async def resume(self) -> None:
-        """Pick up columns a restart or a failed draft left unwritten."""
+        """Pick up columns a restart or a failed draft left unwritten, and drafts in an older style nobody has published."""
         if self.resumed:
             return
         self.resumed = True
         since = (discord.utils.utcnow() - timedelta(days=RESUME_DAYS)).isoformat()
         for mid, s in list(self.sessions.items()):
-            if s["status"] == "answered" and s.get("answered", "") > since:
+            old_style = s["status"] == "drafted" and s.get("style", 1) < ARTICLE_STYLE
+            if (s["status"] == "answered" or old_style) and s.get("answered", "") > since:
                 self._start_column(await self._find_post(int(mid), s), int(mid))
 
     async def _refresh_post(self, message, s: dict) -> None:
@@ -420,15 +422,23 @@ class Media:
             s = await self.session(mid)
             if s is None or s["status"] == "open":
                 return "There are no saved answers for that post."
-            if s["status"] == "drafted":
+            rewrite = s["status"] == "drafted" and s.get("style", 1) < ARTICLE_STYLE and s.get("slug")
+            if s["status"] == "drafted" and not rewrite:
                 await self._refresh_post(message, s)
                 return "That column is already written and waiting for approval."
             self.league.maybe_refresh()
             build = team_background if s["facts"].get("about") == "team" else player_background
             s = {**s, "facts": build(self.league, s["player"]) or s["facts"]}
             facts = packet_for_interview(s, mid, self.league.recording)
-            row = await editorial.generate_for_facts(s["desk"], facts, store=editorial.EditorialStore(), cfg=self.agent.ai, require_ai=True)
-            done = await self._update(mid, lambda cur: {**(cur or s), "status": "drafted", "slug": row["slug"]})
+            store = editorial.EditorialStore()
+            if rewrite:
+                row = await editorial.rewrite_draft(s["slug"], s["desk"], facts, store, cfg=self.agent.ai)
+                if row is None:
+                    await self._update(mid, lambda cur: {**(cur or s), "style": ARTICLE_STYLE})
+                    return "An admin already published or retracted that column, so it was left alone."
+            else:
+                row = await editorial.generate_for_facts(s["desk"], facts, store=store, cfg=self.agent.ai, require_ai=True)
+            done = await self._update(mid, lambda cur: {**(cur or s), "status": "drafted", "slug": row["slug"], "style": ARTICLE_STYLE})
             await self._refresh_post(message, done)
             return f"Drafted for review: **{row['headline']}** · `{row['slug']}`"
         except ValueError as e:
