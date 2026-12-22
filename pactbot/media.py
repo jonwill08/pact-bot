@@ -68,11 +68,11 @@ def shorten(text: str, n: int) -> str:
 def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tuple[str, str]:
     j = journalist(desk)
     if facts.get("about") == "team":
-        focus = (f"- Ask {facts['player']} about {facts['team']}, not about themselves: the roster, the moves, the contracts, the results and what comes next. "
+        focus = (f"- Ask {facts['player']} about {facts['team']}, not about themselves: how this group will play, who fits with whom, last season's results and what comes next. "
                  "Never ask about their own stats, awards or contract. "
-                 + ("They are the captain, so hold them to account for how the team was built.\n" if facts["role"] == "captain" else "They are a player on the team, not the captain.\n"))
+                 + ("They are the captain, so hold them to account for how the team plays.\n" if facts["role"] == "captain" else "They are a player on the team, not the captain.\n"))
     else:
-        focus = "- Make each one about this player: their numbers, awards, team, contract or last game. Nothing you could ask anybody.\n"
+        focus = "- Make each one about this player: how they play, their numbers, awards, teammates or last game. Nothing you could ask anybody.\n"
     if desk == "hater":
         focus += ("- Every jab has to be true, and one true jab beats three made-up ones. Find the real weak spot in FACTS and go at it.\n"
                   "- Check how their last season finished first. Champions didn't fail: needle them about doing it twice, who carried them, or who is coming for them.\n")
@@ -84,6 +84,9 @@ def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tupl
         "HOW TO ASK\n"
         "- One question each, at most 15 words, ending in a question mark. Talk to the player as you.\n"
         f"{focus}"
+        "- Most of them are about playing basketball: who shares the floor, who takes the shots, what has to change from last season, how to beat a rival. "
+        "how_they_play in FACTS shows who shoots and who scored more or less with a teammate in the game. Use it when it has something.\n"
+        "- At most one is about contracts, tokens, signings or trades.\n"
         "- Ask things that can't be answered yes or no. Cover different ground each time and save the toughest for last.\n\n"
         "RULES (a question that breaks one is thrown away)\n"
         "- Every number and every claim must come from FACTS or TOPIC. Don't invent events, quotes, beef or feelings.\n"
@@ -99,6 +102,10 @@ def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tupl
     return system, user
 
 
+_PAPERWORK = re.compile(r"\b(contracts?|deals?|tokens?|cap space|sign(ed|ing|ings)?|re-?sign\w*|extensions?|extend\w*|options?|trad(e|ed|es|ing)|waived?|"
+                        r"guaranteed?|spen[dt]\w*|budget|(one|two|three|four|\d)[ -]years?)\b", re.I)
+
+
 def parse_questions(text: str, facts: dict, topic: str, count: int) -> list[str]:
     data = editorial.parse_model_json(text) or {}
     out: list[str] = []
@@ -109,6 +116,9 @@ def parse_questions(text: str, facts: dict, topic: str, count: int) -> list[str]
         problem = question_problem(q, {**facts, "topic": topic})
         if problem:
             log.info("media question dropped: %s", problem)
+            continue
+        if _PAPERWORK.search(q) and not _PAPERWORK.search(topic) and any(_PAPERWORK.search(o) for o in out):
+            log.info("media question dropped: one about contracts is enough")
             continue
         out.append(q)
     return out[:count]

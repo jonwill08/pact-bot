@@ -475,6 +475,8 @@ have Dax ask JohnnyNoHands about his contract". The journalist's questions go up
    recent moves and last games instead, and the player's own stats stay out of it.
    Questions with a number that isn't in the league data, a wrong token count, play-by-play, or a champion called a
    failure are dropped (`claim_problem` in `editorial_facts.py`). A new set replaces that player's unanswered one.
+   Most questions are about how they'll play: `on_court` counts shots, and compares a player's scoring with a teammate
+   in and out when both sides have at least 5 games and the gap is 3 points or more. At most one is about contracts.
 2. Only the named player can use the **Answer** button. They don't need to be an admin, and they can skip questions.
    Only players and captains in the league data can be tagged, one at a time, never a role, @everyone or @here.
    The bot must know their gamertag (tell it who they are first if it doesn't).

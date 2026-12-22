@@ -11,7 +11,7 @@ from discord import app_commands
 
 from pactbot import editorial, llm, media
 from pactbot.data import League
-from pactbot.editorial_facts import CARRIED, packet_for_interview, player_background, prompt_for, question_problem, team_background, validate_article
+from pactbot.editorial_facts import CARRIED, PICKUP, packet_for_interview, player_background, prompt_for, question_problem, team_background, validate_article
 from pactbot.identity import Identity
 from pactbot.postgres_state import PostgresState
 from pactbot.state import StateError
@@ -303,6 +303,57 @@ def test_an_answer_survives_a_loose_word_in_its_question():
     from pactbot.editorial_facts import claim_problem
     q = "How does adding CashoutAC change the backcourt approach?"
     assert claim_problem(q, CHAMPS) and claim_problem(q, CHAMPS, asked=True) is None
+
+
+HOW = {"about": "team", "player": "SLIMEMAL80", "team": "Team Algorithm", "role": "captain",
+       "roster": [{"gamertag": "Freak_unapologetically", "contract": "1 yr · signed Dec 17" + PICKUP},
+                  *({"gamertag": n} for n in ("rkwilli35_", "VenmoNote", "B Evans 4", "JohnnyNoHands"))],
+       "how_they_play": {"with_and_without": [
+           {"player": "rkwilli35_", "teammate": "B Evans 4", "better": "with", "fact": "14.4 in 16 games, 10.8 in 5"},
+           {"player": "VenmoNote", "teammate": "B Evans 4", "better": "without", "fact": "12.8 in 16 games, 19.0 in 5"}]}}
+
+
+@pytest.mark.parametrize("text,ok", [
+    ("VenmoNote dropped to 12.8 points when B Evans 4 played, so do they still share the floor?", True),
+    ("VenmoNote was better without B Evans 4, so who sits?", True),
+    ("rkwilli35_ was better with B Evans 4, so do they start together?", True),
+    ("Will rkwilli35_ and B Evans 4 share the floor?", True),
+    ("rkwilli35_ was worse when B Evans 4 played, so will they share the floor?", False),   # the box scores say the opposite
+    ("VenmoNote was worse without B Evans 4, so who helps?", False),
+    ("JohnnyNoHands was better with VenmoNote, so why split them?", False),
+    ("What convinced you to bring Freak_unapologetically back?", False),                     # a pickup, not a re-signing
+    ("What does Freak_unapologetically add on the floor?", True)])
+def test_claims_about_teammates_match_the_box_scores(text, ok):
+    assert (question_problem(text, HOW) is None) is ok
+
+
+def test_with_and_without_needs_enough_games(league):
+    from pactbot.editorial_facts import on_court
+
+    def game(a_pts, with_b):
+        players = [{"p": "A", "pts": a_pts, "fg": "4/10", "tp": "1/4"}] + ([{"p": "B", "pts": 5, "fg": "2/5", "tp": "0/0"}] if with_b else [])
+        return {"sides": [{"team": "X", "pts": 50, "players": players}, {"team": "Y", "pts": 40, "players": []}]}
+    fake = SimpleNamespace(raw={}, current="3", games=lambda: games)
+    games = [game(10, True)] * 5 + [game(20, False)] * 4
+    assert on_court(fake, ["A", "B"])["with_and_without"] == []          # four games is too few
+    games = games + [game(20, False)]
+    how = on_court(fake, ["A", "B"])
+    assert how["with_and_without"] == [{"player": "A", "teammate": "B", "better": "without",
+                                        "fact": "A averaged 10.0 points in 5 games when B also played (team 5-0) and 20.0 in 5 games when B didn't (team 5-0)."}]
+    assert how["shots"][0] == "A took 10.0 shots a game, 4.0 of them threes, in 10 games"
+    games = [game(10, True)] * 5 + [game(12, False)] * 5
+    assert on_court(fake, ["A", "B"])["with_and_without"] == []          # a small gap says nothing
+    fake.raw = {"hidden": {"A": 1}}
+    assert "A took" not in json.dumps(on_court(fake, ["A", "B"]))
+
+
+def test_only_one_question_is_about_contracts():
+    qs = ["Who takes the last shot?", "Why sign him for two years?", "What is the plan for those tokens?", "Who shares the floor with you?"]
+    raw = json.dumps({"questions": qs})
+    assert media.parse_questions(raw, {"player": "X"}, "", 5) == [qs[0], qs[1], qs[3]]
+    assert media.parse_questions(raw, {"player": "X"}, "his contract", 5) == qs   # unless that's what the admin asked for
+    for desk in ("reporter", "hater"):
+        assert "At most one is about contracts" in media.question_prompt(desk, HOW, 5)[0]
 
 
 def test_season_finish_is_spelled_out(league):

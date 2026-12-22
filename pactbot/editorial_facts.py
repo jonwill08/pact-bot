@@ -9,7 +9,7 @@ from typing import Any
 from .journalists import journalist
 from . import moves as M
 from .league_rules import ROSTER_MAX
-from .recap import game_score, recap, short
+from .recap import _split, game_score, recap, short
 
 FORBIDDEN_HINTS = (
     "injured", "injury", "rumor", "sources say", "unnamed", "reportedly",
@@ -193,6 +193,9 @@ def game_result(game: dict, team: str) -> str:
 
 
 CARRIED = " · signed in an earlier season, not a new deal or an extension"
+PICKUP = " · free-agent pickup, not a re-signing"
+MIN_SPLIT = 5   # games on each side before a with-and-without gap means anything; a season is about 14
+MIN_GAP = 3     # points a game
 
 
 def season_status(league) -> str:
@@ -213,7 +216,7 @@ def deal_terms(row: list) -> str:
     terms, note = str(row[2]), str(row[5] if len(row) > 5 else "")
     if re.search(r"\d left\)", terms) or "finished year off" in note:
         return terms + CARRIED
-    return terms
+    return terms + PICKUP if re.search(r"\bsigned [A-Z][a-z]{2} \d", terms) else terms
 
 
 def plain_move(m: dict) -> str | None:
@@ -230,6 +233,52 @@ def plain_move(m: dict) -> str | None:
     if kind not in _MOVE_WORDS:
         return None
     return f"{team} {_MOVE_WORDS[kind]} {who}."
+
+
+def on_court(league, names, about: str | None = None) -> dict:
+    """How these players' box scores looked last season: who shoots, and who scored differently with a teammate in or out.
+
+    about: only this player's own splits, both ways round."""
+    hidden = set(league.raw.get("hidden") or {})
+    names = [n for n in names if n and n not in hidden]
+    played: dict[str, dict] = {n: {} for n in names}   # name -> {game index: (team, won, stat line)}
+    for i, g in enumerate(league.games()):
+        top = max(sd["pts"] for sd in g["sides"])
+        for sd in g["sides"]:
+            for p in sd["players"]:
+                if p["p"] in played:
+                    played[p["p"]][i] = (sd["team"], sd["pts"] == top, p)
+
+    def points(rows) -> float:
+        return round(sum(p.get("pts") or 0 for _, _, p in rows) / len(rows), 1)
+
+    def record(rows) -> str:
+        won = sum(w for _, w, _ in rows)
+        return f"{won}-{len(rows) - won}"
+
+    shots = []
+    for n, rows in played.items():
+        lines = [p for _, _, p in rows.values()]
+        if len(lines) >= MIN_SPLIT and about in (None, n):
+            fga, tpa = (round(sum(_split(p.get(k))[1] for p in lines) / len(lines), 1) for k in ("fg", "tp"))
+            shots.append(f"{n} took {fga} shots a game, {tpa} of them threes, in {len(lines)} games")
+    splits = []
+    for a in names:
+        for b in names:
+            if a == b or about not in (None, a, b):
+                continue
+            teams = {t for t, _, _ in played[b].values()}
+            mine = {i: r for i, r in played[a].items() if r[0] in teams}
+            both = [r for i, r in mine.items() if i in played[b] and played[b][i][0] == r[0]]
+            alone = [r for i, r in mine.items() if i not in played[b]]
+            if min(len(both), len(alone)) < MIN_SPLIT or abs(points(both) - points(alone)) < MIN_GAP:
+                continue
+            splits.append({"player": a, "teammate": b, "better": "with" if points(both) > points(alone) else "without", "gap": abs(points(both) - points(alone)),
+                           "fact": f"{a} averaged {points(both)} points in {len(both)} games when {b} also played (team {record(both)}) "
+                                   f"and {points(alone)} in {len(alone)} games when {b} didn't (team {record(alone)})."})
+    splits.sort(key=lambda s: -s.pop("gap"))
+    return {"season": f"Season {league.current}, playoffs included", "shots": shots, "with_and_without": splits[:6],
+            "meaning": "A gap shows what happened, not why. Say how many games it comes from, or ask about it without claiming a cause."}
 
 
 def player_background(league, tag: str) -> dict:
@@ -252,6 +301,10 @@ def player_background(league, tag: str) -> dict:
         side, line = next((sd["team"], p) for sd in game["sides"] for p in sd["players"] if p["p"] == tag)
         out["last_game"] = {"season": f"Season {league.current}", "date": game.get("date"), "result": game_result(game, side),
                             "line": {k: line.get(k) for k in ("pts", "reb", "ast", "stl", "blk", "to", "fg", "tp")}}
+    sheet = next((s for s in league.raw.get("contracts_s4") or [] if s.get("team") == out["team"]), None)
+    captain = (recording.get("captains") or league.season().get("captains") or {}).get(out["team"])
+    mates = [r[1] for r in (sheet or {}).get("rows") or [] if len(r) > 2 and r[1] and M.active(r)]
+    out["how_they_play"] = on_court(league, dict.fromkeys([tag, *mates, captain]), about=tag)
     return out
 
 
@@ -305,6 +358,10 @@ def team_background(league, tag: str) -> dict | None:
             row["last_played"] = {"season": f"Season {league.current}", "team": stats["team"], "awards": stats["awards"],
                                   **{k: stats["regular_season"].get(k) for k in ("games", "points", "rebounds", "assists")}}
         out["roster"].append(row)
+    out["how_they_play"] = on_court(league, names)
+    # These questions aren't about the player answering them.
+    out["how_they_play"]["shots"] = [s for s in out["how_they_play"]["shots"] if not s.startswith(f"{tag} took ")]
+    out["how_they_play"]["with_and_without"] = [s for s in out["how_they_play"]["with_and_without"] if s["player"] != tag]
     named = re.compile(r"\b" + re.escape(short(team)) + r"\b")
     moves = [(m.get("d"), plain_move(m)) for m in league.raw.get("transactions") or []
              if m.get("team") == team or named.search(m.get("note") or "")]
@@ -320,6 +377,30 @@ _NUMBER_WORDS = {w: str(i) for i, w in enumerate(
 _PLAY_BY_PLAY = re.compile(r"\b(blow|blew|blowing|blown|lose|losing|lost)\b[^.?!]*\blead\b|\b(comeback|overtime|buzzer|halftime|(fourth|4th) quarter)\b")
 _POSITIONS = re.compile(r"\b(wing|backcourt|frontcourt|point guard|shooting guard|small forward|power forward|big man)\b")
 _LOSER_TALK = re.compile(r"\b(embarrass\w*|chok\w*|collaps\w*|blew|blow\w*|fail\w*|fell short|falling short)\b")
+
+
+_WORSE = re.compile(r"\b(worse|struggl\w*|dropp?\w*|dipp?\w*|fell|falls|fewer|quieter|disappear\w*)\b")
+_BETTER = re.compile(r"\b(better|jump\w*|rose|climb\w*|improv\w*|thriv\w*)\b")
+
+
+def _split_problem(text: str, background: dict) -> str | None:
+    """A claim that someone played better or worse with a teammate has to match the box scores."""
+    low = text.lower()
+    worse, better = bool(_WORSE.search(low)), bool(_BETTER.search(low))
+    how = background.get("how_they_play")
+    if how is None or worse == better:
+        return None
+    people = [r["gamertag"] for r in background.get("roster") or []] + [background.get("player")]
+    people += [n for s in how["with_and_without"] for n in (s["player"], s["teammate"])]
+    named = {n for n in people if n and n.lower() in low}
+    if len(named) < 2 or not re.search(r"\b(with|without|when|while|alongside|next to|beside|together)\b", low):
+        return None
+    apart = bool(re.search(r"\b(without|sat|sits|out|didn.t play|wasn.t|isn.t)\b", low))
+    said = "without" if apart == better else "with"   # the side the text says went better
+    known = [s for s in how["with_and_without"] if {s["player"], s["teammate"]} <= named]
+    if not known:
+        return "a with-or-without claim the box scores don't show"
+    return None if any(s["better"] == said for s in known) else "gets a with-or-without gap backwards"
 
 
 def claim_problem(text: str, background: dict, asked: bool = False) -> str | None:
@@ -339,11 +420,17 @@ def claim_problem(text: str, background: dict, asked: bool = False) -> str | Non
         return "calls the champions losers"
     if re.search(r"\bdeadline\b", low) and "deadline" not in topic:
         return "a deadline nobody set"
-    if re.search(r"\b(extension|extend\w*|re-?sign\w*|new (deal|contract)s?)\b", low):
-        deals = {r["gamertag"]: r.get("contract") for r in background.get("roster") or []} | {background.get("player"): background.get("contract")}
-        old = next((n for n, terms in deals.items() if n and CARRIED in str(terms) and n.lower() in text.lower()), None)
-        if old:
-            return f"calls {old}'s old deal new"
+    deals = {r["gamertag"]: r.get("contract") for r in background.get("roster") or []} | {background.get("player"): background.get("contract")}
+    for name, terms in deals.items():
+        if not name or name.lower() not in text.lower():
+            continue
+        if CARRIED in str(terms) and re.search(r"\b(extension|extend\w*|re-?sign\w*|new (deal|contract)s?)\b", low):
+            return f"calls {name}'s old deal new"
+        if PICKUP in str(terms) and re.search(r"\b(extension|extend\w*|re-?sign\w*|back)\b", low):
+            return f"calls {name}'s pickup a re-signing"
+    problem = _split_problem(text, background)
+    if problem:
+        return problem
     tokens = background.get("season4_tokens")
     if tokens:
         used, cap, left = tokens["used"], tokens["cap"], tokens["left"]
