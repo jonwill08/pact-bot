@@ -178,8 +178,35 @@ def _s3_champion(league: dict) -> dict:
     return {"standings": standings, "games": games, "awards": s3.get("awards") or []}
 
 
-def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_agents: list, awards: list[dict] | None = None, *, captains: dict | None = None, revision: int | None = None) -> list[dict]:
+def season3_lines(season3: dict | None) -> dict[str, dict]:
+    """What each player did in Season 3, by gamertag: averages, playoffs, awards and the team's record."""
+    s = season3 or {}
+    keep = {"gp": "games", "w": "wins", "pts": "points", "reb": "rebounds", "ast": "assists", "stl": "steals", "blk": "blocks",
+            "to": "turnovers", "fg": "fg_pct", "tp": "three_pct", "grd": "grade"}
+
+    def line(row: dict) -> dict:
+        return {name: row[k] for k, name in keep.items() if row.get(k) is not None}
+    records = {t["team"]: f"{t['w']}-{t['l']}" for t in s.get("standings") or []}
+    playoffs = {p["player"]: line(p) for p in s.get("po_players") or []}
+    out = {}
+    for p in s.get("players") or []:
+        name = p["player"]
+        out[name] = {"team": p.get("team"), "team_record": records.get(p.get("team")),
+                     "won_title": bool(s.get("champion")) and p.get("team") == s.get("champion"),
+                     "regular_season": line(p), "playoffs": playoffs.get(name) or "did not play",
+                     "awards": [a["award"] for a in s.get("awards") or [] if name in (a.get("players") or [])]}
+    return out
+
+
+def season3_sentence(row: dict) -> str:
+    r = row["regular_season"]
+    text = f"Season 3 with {row['team']}: {r.get('points')} points, {r.get('rebounds')} rebounds and {r.get('assists')} assists in {r.get('games')} games."
+    return text + (f" Awards: {', '.join(row['awards'])}." if row["awards"] else "")
+
+
+def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_agents: list, *, captains: dict | None = None, revision: int | None = None, season3: dict | None = None) -> list[dict]:
     """Verified Season 4 offseason angles. No games are invented."""
+    past = season3_lines(season3)
     teams = _token_rows(contracts4, captains)
     fa = []
     for row in free_agents or []:
@@ -208,6 +235,10 @@ def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_ag
             "unknown": extra.pop("unknown", ["Unposted terms and unlogged Season 4 games are not known."]),
             **extra,
         }
+        if past:
+            now = {p["gamertag"]: p["team"] for p in signed_with_tags}
+            body["season3"] = {n: {**past[n], "season4_team": now.get(n, "not on a posted sheet")}
+                               for n in dict.fromkeys(body.get("related_players") or []) if n in past}
         body["hash"] = fact_hash({k: body[k] for k in body if k not in ("hash", "league_revision")})
         packets.append(body)
         return body
@@ -264,17 +295,21 @@ def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_ag
     for entry in signed_with_tags:
         name = entry["gamertag"]
         if name in watch:
-            prove.append({
-                "gamertag": name,
-                "facts": f"{name}: {entry['team']} lists {entry['terms']}.",
-                "sample": "Season 4 games logged: 0.",
-            })
+            if name in past:
+                prove.append({"gamertag": name, "facts": f"{name}: {season3_sentence(past[name])} Season 4 deal: {entry['team']}, {entry['terms']}."})
+            else:
+                prove.append({
+                    "gamertag": name,
+                    "facts": f"{name}: {entry['team']} lists {entry['terms']}.",
+                    "sample": "Season 4 games logged: 0.",
+                })
     wrap("most-to-prove", "transaction", ["angle:most-to-prove"], {
         "players": prove,
         "related_players": [p["gamertag"] for p in prove],
         "related_teams": sorted({p["team"] for p in signed_with_tags if p["gamertag"] in watch}),
         "unknown": ["Motivations, injuries, and predicted production are not known."],
-    }, "Opinion angle. Supporting facts are posted contracts and Season 3 awards. Season 4 has 0 games.")
+    }, "From Season 3 box scores, awards and the posted Season 4 contracts. Season 4 has 0 games." if past else
+        "Opinion angle. Supporting facts are posted contracts and Season 3 awards. Season 4 has 0 games.")
     return packets
 
 
@@ -418,7 +453,9 @@ def prompt_for(desk: str, facts: dict) -> tuple[str, str]:
         "- Every paragraph names at least one team or gamertag from FACTS and says something about them that wouldn't be true of everyone else.\n"
         "- Compare the names against each other: who is ahead, who is behind, who should be nervous.\n"
         "- Sound like a person with a grudge or a favorite, not a report. Vary the sentence length and end on your best line.\n"
-        "- Never write a disclaimer. Don't explain that this is opinion, what the data can't show, or that games haven't been played; the page already says so.\n\n"
+        "- When FACTS has season3 lines, build the case on what those players did then and where they are now.\n"
+        "- Never write a disclaimer. Don't explain that this is opinion, what isn't known, or that games haven't been played; the page already says so. "
+        "Never mention FACTS, a file, a list or your sources, and never talk about what you can or can't say.\n\n"
         "RULES (a paragraph that breaks one is thrown away)\n"
         "- No digits, except inside a gamertag or a season name that FACTS uses. Don't spell out a stat either; describe it, like the thinnest sheet or the heaviest spender, and only when FACTS bears it out.\n"
         "- No quotation marks and no quotes from anyone.\n"
