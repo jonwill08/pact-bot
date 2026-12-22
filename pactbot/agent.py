@@ -68,7 +68,7 @@ Who can change the site
 - You can propose changes with add_game, grade_out and set_game_date. These never go live immediately: the bot posts ONE approval for every add_game you call this turn, then an admin reacts {good}. Don't claim the site is updated. Notes on a game are one short sentence, only when something is wrong. Any other text you write that turn is dropped once the approval is posted.
 - When they ask you to add or read games in the box-score channel, the message already carries every unchecked screenshot from that channel in the last 7 days (no checkmark yet), oldest first, including several images on one message. They do not @ you per photo. Read every image. Call add_game once per game. Ignore images that aren't 2K box scores without mentioning them; call flag_shot only for a box score you can't read or a duplicate. Do not skip a game just because it was posted earlier. Identify the team by its players (crew names on the screenshot are unreliable). Use a date they typed in the message for every game that doesn't show its own. If they gave no date, leave date empty.
 - Skip a screenshot that is an exact duplicate of another game you already called add_game for. The bot also drops games already on the site (same two teams and same score).
-- Moves (signings, releases, trades, re-signs, extensions, options): when an admin asks, call sign_player, release_player, trade_players or contract_change with gamertags. Each posts its own proposal that an admin approves with {good}; the bot also proposes moves posted in #transactions by itself. Don't claim it's saved. You can't edit awards or the site design; omgimsobricked handles those.
+- Moves (signings, releases, trades, re-signs, extensions, options): when an admin asks, call sign_player, release_player, trade_players or contract_change with gamertags. Each posts its own proposal that an admin approves with {good}; the bot also proposes moves posted in #transactions by itself. Don't claim it's saved. When an admin wants media or press conference questions for a player, call media_questions instead of writing them yourself. You can't edit awards or the site design; omgimsobricked handles those.
 
 Today is {today}. Current season: {season}. Qualified this season: {qual}+ games.
 
@@ -170,6 +170,7 @@ class Agent:
         from .identity import Identity
         self.memory = Memory(self)
         self.ids = Identity(self, league)
+        self.media = None  # set by media.setup when the bot starts
 
     # ---------------- context ----------------
     def hidden(self) -> dict:
@@ -290,6 +291,12 @@ class Agent:
              "closest": {"type": "integer", "description": "Return this many closest, even past the usual gap (50 points, 15 otherwise, 1-2 for a single game)."}}}},
         {"name": "weekly_digest", "description": "The weekly league digest for the last 7 days (Player of the Week, game of the week, standings with movement, game score leaders, records set, records within reach). Returns ready-to-post Discord text: when asked to post or show the digest, reply with exactly that text and nothing else.",
          "input_schema": {"type": "object", "properties": {}}},
+        {"name": "media_questions", "description": "Admin only. Hold a press conference: a Pact Network journalist writes questions for one player and the bot posts them here with an Answer button for that player. Their answers become a column an admin approves. Use whenever an admin asks for media, press conference or interview questions for a player.",
+         "input_schema": {"type": "object", "properties": {
+             "player": {"type": "string", "description": "The player's Discord name, @mention or gamertag"},
+             "topic": {"type": "string", "description": "What to ask about, in the admin's words, if they said"},
+             "desk": {"type": "string", "enum": ["reporter", "hater", "insider", "analyst", "historian"], "description": "Who asks: reporter = Tess Harlan (default), hater = Dax Bramble, insider = Reed Callaway, analyst = Sable Quinton, historian = Ione March"},
+             "count": {"type": "integer", "description": "How many questions, 1 to 5. Default 5."}}, "required": ["player"]}},
         {"name": "sign_player", "description": "Admin only. Propose a signing for the site's contracts and transaction log (league_moves.json). Posts a proposal an admin approves with ✅. Use gamertags.",
          "input_schema": {"type": "object", "properties": {
              "team": {"type": "string", "description": "e.g. 'Team Mace' or 'Mace'"},
@@ -1511,6 +1518,14 @@ class Agent:
                             reason = (u.get("input") or {}).get("reason") or "unreadable screenshot"
                             turn.flags.append(str(reason)[:200])
                             out = "Noted on the batch approval. The other games still go through."
+                        elif u["name"] == "media_questions":
+                            if not admin or self.media is None:
+                                out = "Only a league admin can send media questions."
+                            else:
+                                out = await self.media.ask_from_chat(msg, inp)
+                                if not out:
+                                    turn.proposed += 1  # the posted questions are the whole reply
+                                    out = "The questions are posted. Do not repeat them."
                         elif u["name"] in self.MOVE_TOOLS:
                             from .transactions import propose_moves
                             mv = {"kind": self.MOVE_TOOLS[u["name"]], **inp}

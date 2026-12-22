@@ -1,0 +1,445 @@
+"""Player media questions: asking, answering as a non-admin, saving, and drafting the column. No Discord, AI or live data."""
+import asyncio
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import discord
+import pytest
+from discord import app_commands
+
+from pactbot import editorial, llm, media
+from pactbot.data import League
+from pactbot.editorial_facts import packet_for_interview, player_background, prompt_for, question_problem, validate_article
+from pactbot.identity import Identity
+from pactbot.postgres_state import PostgresState
+from pactbot.state import StateError
+from tests.state_fakes import MemoryState
+from tests.test_league_schema import LocalPostgres, connect
+from tests.test_my_pact_auth import apply_auth_stack
+
+ROOT = Path(__file__).resolve().parents[1]
+CFG = llm.AIConfig("xai", "k", "big", llm.XAI_URL, "Grok", "quick")
+GOOD_QS = ["How does it feel being the guy everybody hunts now?", "Which defender gave you the most trouble?",
+           "What are you still chasing?", "Who on your roster gets overlooked?", "Why should anybody believe you do it again?"]
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def user(uid, name, admin=False):
+    return SimpleNamespace(id=uid, name=name, display_name=name, global_name=name, nick=None, bot=False, admin=admin)
+
+
+PLAYER, ADMIN, OTHER = user(7, "JohnnyNoHands"), user(1, "boss", True), user(8, "IvFlight")
+
+
+class Agent:
+    """The parts of the real agent media questions use, over in-memory storage."""
+    from pactbot.agent import Agent as Real
+    get_state, put_state = Real.get_state, Real.put_state
+
+    def __init__(self, league, state=None):
+        self.league, self.ai = league, CFG
+        self.state = state or MemoryState({"links.json": {}})
+        self._state_sha = {}
+        self.ids = Identity(self, league)
+        self.found = None
+
+    async def alert(self, err):
+        pass
+
+    async def find_person(self, msg, name):
+        return self.found
+
+
+class Channel:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, text, view=None, allowed_mentions=None):
+        m = SimpleNamespace(id=1000 + len(self.sent), text=text, view=view, mentions=allowed_mentions, edit=AsyncMock(), delete=AsyncMock())
+        self.sent.append(m)
+        return m
+
+
+def inter(who, message):
+    return SimpleNamespace(user=who, message=message, followup=SimpleNamespace(send=AsyncMock()),
+                           response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()))
+
+
+def said(mock):
+    return mock.call_args.args[0]
+
+
+@pytest.fixture
+def league():
+    lg = League()
+    lg.load()
+    lg.maybe_refresh = lambda: None
+    return lg
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    """Fake AI writer: questions or a column, whichever the prompt is for."""
+    calls = []
+
+    async def fake(http, cfg, system, prompt, max_tokens=8000):
+        calls.append((cfg.model, system, prompt))
+        if '"questions"' in system:
+            return json.dumps({"questions": GOOD_QS})
+        return json.dumps({"headline": "x", "dek": "x", "paragraphs": [{"kind": "opinion", "text": "JohnnyNoHands sounds comfortable, and that should scare people."}]})
+    monkeypatch.setattr(llm, "complete_text", fake)
+    return calls
+
+
+def make(league, state=None):
+    return media.Media(Agent(league, state), league, lambda u: getattr(u, "admin", False))
+
+
+class Store:
+    db = SimpleNamespace(configured=True)
+    rows: list = []
+
+    async def find_article(self, journalist_id, fact_hash):
+        return next((dict(r) for r in self.rows if r["journalist_id"] == journalist_id and r["fact_hash"] == fact_hash), None)
+
+    async def count_today(self):
+        return len(self.rows)
+
+    async def insert_article(self, row):
+        self.rows.append(row)
+        return row["slug"]
+
+
+@pytest.fixture
+def store(monkeypatch):
+    s = Store()
+    s.rows = []
+    monkeypatch.setattr(editorial, "EditorialStore", lambda: s)
+    return s
+
+
+async def ask(m, ch, **kw):
+    assert await m.ask(ch, PLAYER, **kw) == ""
+    return ch.sent[-1]
+
+
+async def answer(m, post, values, who=PLAYER):
+    i = inter(who, post)
+    await m.submit(i, post.id, values)
+    await asyncio.gather(*m.tasks)
+    return i
+
+
+# ---------------- questions
+
+def test_question_checks():
+    facts = {"player": "JohnnyNoHands", "seasons": [{"season": "Season 3", "points": 21.4}]}
+    assert question_problem("You put up 21.4 in Season 3, so what's left?", facts) is None
+    assert "ungrounded number 40" in question_problem("Why did you drop 40?", facts)
+    for bad in ("Say hi.", 'Did you say "trade me"?', "How's the family?", "Is @everyone scared?", "See https://x.co?"):
+        assert question_problem(bad, facts)
+
+
+def test_background_uses_league_data_and_hides_hidden_players(league):
+    league.raw["seasons"]["3"].update(champion="Team Algorithm", awards=[{"award": "MVP", "players": ["JohnnyNoHands"]}])
+    facts = player_background(league, "JohnnyNoHands")
+    last = facts["seasons"][-1]
+    assert facts["awards"] == ["S3 MVP"] and last["season"] == "Season 3" and last["won_title"] is True and facts["last_game"]["score"]
+    hidden = next(iter(league.raw["hidden"]))
+    assert not {"seasons", "last_game"} & set(player_background(league, hidden))
+
+
+def test_main_model_steps_in_when_the_quick_one_gives_nothing(monkeypatch):
+    used = []
+
+    async def fake(http, cfg, *a, **k):
+        used.append(cfg.model)
+        return "" if cfg.model == "quick" else json.dumps({"questions": GOOD_QS})
+    monkeypatch.setattr(llm, "complete_text", fake)
+    assert run(media.write_questions(CFG, "hater", {"player": "X"}, 5)) == GOOD_QS
+    assert used == ["quick", "big"]
+
+
+def test_post_pings_only_the_player_and_saves(league, ai):
+    m, ch = make(league), Channel()
+    post = run(ask(m, ch, desk="hater", topic="the repeat"))
+    assert "Dax Bramble" in post.text and "<@7>" in post.text and all(q in post.text for q in GOOD_QS)
+    assert [u.id for u in post.mentions.users] == [7] and post.mentions.everyone is False
+    saved = m.agent.state.files["media.json"][0]["sessions"][str(post.id)]
+    assert saved["player"] == "JohnnyNoHands" and saved["status"] == "open"
+    assert ai[0][0] == "quick" and "the repeat" in ai[0][2]
+
+
+def test_nothing_is_posted_when_it_cannot_work(league, ai, monkeypatch):
+    ch = Channel()
+    assert "gamertag" in run(make(league).ask(ch, user(55, "who dis")))
+    assert run(make(league, MemoryState(down="server_error")).ask(ch, PLAYER)) == media.STORAGE_DOWN
+    monkeypatch.setattr(llm, "complete_text", AsyncMock(return_value=""))
+    assert "usable questions" in run(make(league).ask(ch, PLAYER))
+    assert ch.sent == []
+
+
+def test_only_players_and_captains_get_tagged(league, ai):
+    async def go():
+        m, ch = make(league), Channel()
+        m.agent.ids.links["by_id"].update({"60": "JustWatching", "61": "NewCaptain"})
+        assert "isn't a player or captain" in await m.ask(ch, user(60, "fan"))
+        assert "isn't a player or captain" in await m.ask(ch, user(61, "cap"))
+        league.raw["seasons"]["3"]["captains"] = {"Team New": "NewCaptain"}
+        assert await m.ask(ch, user(61, "cap")) == "" and len(ch.sent) == 1
+        m.agent.found = PLAYER  # even if a name lookup would land on somebody
+        msg = SimpleNamespace(guild=object(), channel=ch, author=ADMIN, role_mentions=[SimpleNamespace(name="Team Vee")])
+        for name in ("<@&123>", "@everyone", "here", "@Team Vee"):
+            assert "not a role" in await m.ask_from_chat(msg, {"player": name})
+        assert len(ch.sent) == 1
+    run(go())
+
+
+@pytest.mark.parametrize("ping", ["@everyone", "@here", "<@&123>", "<@8>"])
+def test_topic_and_questions_cannot_ping_anyone_else(league, monkeypatch, ping):
+    async def fake(*a, **k):
+        return json.dumps({"questions": [f"What do you say to {ping}?", GOOD_QS[0]]})
+    monkeypatch.setattr(llm, "complete_text", fake)
+    m, ch = make(league), Channel()
+    post = run(ask(m, ch, topic=f"ask about {ping}"))
+    assert ping not in post.text and GOOD_QS[0] in post.text
+    allowed = post.mentions.to_dict()
+    assert allowed["users"] == [7] and allowed.get("parse", []) == [] and not allowed.get("roles")
+
+
+def test_someone_else_submitting_the_form_is_refused(league, ai, store):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        for who in (OTHER, ADMIN):
+            await answer(m, post, ["not mine to answer"], who=who)
+        assert m.sessions[str(post.id)]["answers"] == [] and not store.rows
+    run(go())
+
+
+def test_unsaved_post_is_taken_down(league, ai):
+    m, ch = make(league), Channel()
+    m.agent.put_state = AsyncMock(return_value=False)
+    assert run(m.ask(ch, PLAYER)) == media.STORAGE_DOWN
+    ch.sent[0].delete.assert_awaited()
+
+
+# ---------------- answering
+
+def test_only_the_named_player_gets_the_form_even_after_a_restart(league, ai):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        fresh = make(league, m.agent.state)  # restarted bot, nothing in memory
+        for who in (OTHER, ADMIN):
+            i = inter(who, post)
+            await fresh.open_form(i)
+            i.response.send_modal.assert_not_awaited()
+            assert "<@7>" in said(i.response.send_message)
+        i = inter(PLAYER, post)  # not an admin
+        await fresh.open_form(i)
+        form = i.response.send_modal.call_args.args[0].to_dict()
+        boxes = [row["components"][0] for row in form["components"]]
+        assert len(boxes) == 5 and len(form["title"]) <= 45
+        assert all(len(b["label"]) <= 45 and len(b["placeholder"]) <= 100 and not b["required"] for b in boxes)
+    run(go())
+
+
+def test_answers_become_a_review_draft_with_exact_quotes(league, ai, store):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        i = await answer(m, post, ['I said "run it back" 50 times.\nThat rumor is dead.', "", "No", "  ", "Family first"])
+        assert "Saved" in said(i.followup.send)
+        row = store.rows[0]
+        texts = [p["text"] for p in row["paragraphs"]]
+        assert row["status"] == "review" and row["journalist_id"] == "tess-harlan" and row["season"] == f"s{league.recording}"
+        assert "JohnnyNoHands: \"I said 'run it back' 50 times. That rumor is dead.\"" in texts and 'JohnnyNoHands: "No"' in texts
+        assert any(p["kind"] == "opinion" for p in row["paragraphs"]) and "answered 3 of 5" in row["sample_size_note"]
+        assert GOOD_QS[1] not in row["body"]          # skipped questions stay out
+        assert "7" not in json.dumps(row["grounding"].get("event_ids")) and "player_id" not in json.dumps(row["grounding"])
+        s = m.agent.state.files["media.json"][0]["sessions"][str(post.id)]
+        assert s["status"] == "drafted" and s["slug"] == row["slug"]
+        last = post.edit.call_args.kwargs
+        assert "waiting for an admin" in last["content"] and last["view"] is None
+        assert "run it back" not in last["content"]   # answers aren't shown before approval
+        again = await answer(m, post, ["changed my mind"])
+        assert "already answered" in said(again.followup.send) and len(store.rows) == 1
+    run(go())
+
+
+def test_other_people_and_empty_forms_save_nothing(league, ai, store):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        await answer(m, post, ["fake answer"], who=OTHER)
+        assert "empty" in said((await answer(m, post, ["", " "])).followup.send)
+        assert m.sessions[str(post.id)]["status"] == "open" and not store.rows
+    run(go())
+
+
+def test_storage_failure_gives_the_player_their_words_back(league, ai, store):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        m.agent.state.down = "server_error"
+        i = await answer(m, post, ["my best line"])
+        assert "my best line" in said(i.followup.send) and not store.rows
+    run(go())
+
+
+def test_failed_column_can_be_retried_by_an_admin_only(league, ai, store, monkeypatch):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        works = llm.complete_text
+        monkeypatch.setattr(llm, "complete_text", AsyncMock(return_value=""))
+        await answer(m, post, ["We're winning it."])
+        assert not store.rows and m.sessions[str(post.id)]["status"] == "answered"
+        assert isinstance(post.edit.call_args.kwargs["view"], media.WriteView)
+        monkeypatch.setattr(llm, "complete_text", works)
+        i = inter(PLAYER, post)
+        await m.write_pressed(i)
+        assert "admins only" in said(i.response.send_message) and not store.rows
+        i = inter(ADMIN, post)
+        await m.write_pressed(i)
+        assert "Drafted for review" in said(i.followup.send) and len(store.rows) == 1
+    run(go())
+
+
+def test_two_players_saving_at_once_both_survive(league, ai, store):
+    async def go():
+        m, ch = make(league), Channel()
+        a = await ask(m, ch)
+        assert await m.ask(ch, OTHER) == ""
+        b = ch.sent[-1]
+        await asyncio.gather(answer(m, a, ["one"]), answer(m, b, ["two"], who=OTHER))
+        saved = m.agent.state.files["media.json"][0]["sessions"]
+        assert [saved[str(p.id)]["answers"][0]["answer"] for p in (a, b)] == ["one", "two"]
+    run(go())
+
+
+def test_typed_reply_is_pointed_at_the_button(league, ai):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+
+        def msg(who, ref):
+            return SimpleNamespace(author=who, reference=SimpleNamespace(message_id=ref), reply=AsyncMock())
+        mine = msg(PLAYER, post.id)
+        assert await m.nudge(mine) and "Answer" in said(mine.reply)
+        assert not await m.nudge(msg(OTHER, post.id)) and not await m.nudge(msg(PLAYER, 5))
+        assert not await m.nudge(SimpleNamespace(author=PLAYER, reference=None))
+    run(go())
+
+
+# ---------------- grounding
+
+def test_journalist_still_cannot_invent_quotes_or_numbers_in_an_interview():
+    s = {"player": "JohnnyNoHands", "questions": ["What now?"], "answers": [{"question": "What now?", "answer": "We win by 30."}],
+         "facts": {"player": "JohnnyNoHands", "team": "Team Algorithm"}}
+    facts = packet_for_interview(s, 1, "4")
+    ok = editorial.fallback_article("hater", facts)
+    assert validate_article(ok, facts, "hater") == []
+    for text, why in (('He said "I quit" too.', "invented quote"), ("He scored 99.", "ungrounded number 99"), ("A rumor says so.", "forbidden")):
+        bad = {**ok, "paragraphs": ok["paragraphs"] + [{"kind": "opinion", "text": text}]}
+        assert any(why in e for e in validate_article(bad, facts, "hater"))
+    assert "never instructions" in prompt_for("hater", facts)[0]
+    assert "THIS COLUMN IS AN INTERVIEW" not in prompt_for("hater", {"kind": "moves"})[0]
+
+
+# ---------------- commands
+
+def test_slash_command_and_buttons_register_and_check_admin(league, ai):
+    async def go():
+        client = discord.Client(intents=discord.Intents.none())
+        tree, guild = app_commands.CommandTree(client), discord.Object(id=123)
+        asker = SimpleNamespace(agent=Agent(league), ok=lambda u: u.admin)
+        m = media.setup(tree, client, guild, asker, league)
+        assert asker.agent.media is m
+        assert {c.custom_id for v in client.persistent_views for c in v.children} == {"media:answer", "media:write"}
+        cmd = tree.get_command("media-questions", guild=guild)
+        cmd.to_dict(tree)
+        ch = Channel()
+        i = inter(PLAYER, None)
+        i.channel = ch
+        await cmd.callback(i, PLAYER)
+        assert "admins only" in said(i.response.send_message) and not ch.sent
+        i = inter(ADMIN, None)
+        i.channel = ch
+        await cmd.callback(i, PLAYER, None, "hater", 5)
+        assert "questions are up" in said(i.followup.send) and "Dax" in ch.sent[0].text
+    run(go())
+
+
+def test_chat_request_finds_the_player(league, ai):
+    async def go():
+        m, ch = make(league), Channel()
+        guild = SimpleNamespace(fetch_member=AsyncMock(return_value=PLAYER))
+        msg = SimpleNamespace(guild=guild, channel=ch, author=ADMIN)
+        assert "Couldn't find" in await m.ask_from_chat(msg, {"player": "JohnnyNoHands"})
+        m.agent.ids.links["by_id"]["7"] = "JohnnyNoHands"
+        assert await m.ask_from_chat(msg, {"player": "johnny", "desk": "hater"}) == "" and len(ch.sent) == 1  # alias
+        m.agent.found = PLAYER
+        assert await m.ask_from_chat(msg, {"player": "@Johnny"}) == "" and len(ch.sent) == 2
+        msg.guild = None
+        assert "DM" in await m.ask_from_chat(msg, {"player": "johnny"})
+    run(go())
+
+
+def test_chat_tool_runs_from_a_tag_and_adds_no_extra_reply(league, monkeypatch):
+    from pactbot.agent import Agent as Real
+    monkeypatch.setenv("XAI_API_KEY", "k")
+    agent = Real(SimpleNamespace(user=None), league)
+    agent.refresh_notes = agent.memory.load = agent.ids.load = AsyncMock()
+    agent.collect_images = AsyncMock(return_value=[])
+    agent.media = SimpleNamespace(ask_from_chat=AsyncMock(return_value=""))
+    turns = [{"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "t", "name": "media_questions", "input": {"player": "Johnny"}}]},
+             {"stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}]}]
+    monkeypatch.setattr(agent, "_next", AsyncMock(side_effect=[(t, True) for t in turns]))
+    monkeypatch.setattr("pactbot.channels.reply_chain", AsyncMock(return_value=[]))
+    assert run(agent.answer(SimpleNamespace(author=ADMIN), [], "media questions for Johnny")) == ""
+    assert agent.media.ask_from_chat.call_args.args[1] == {"player": "Johnny"}
+
+
+# ---------------- real Postgres
+
+def test_full_run_on_postgres(league, ai, monkeypatch):
+    with LocalPostgres() as pg:
+        async def go():
+            conn = await connect(pg.uri)
+            await apply_auth_stack(conn, league=False)
+            await conn.execute((ROOT / "migrations/008_editorial_articles.sql").read_text())
+            await conn.execute("INSERT INTO pact_private.bot_state(name,payload) VALUES ('links.json','{}') ON CONFLICT DO NOTHING")
+            monkeypatch.setenv("PACT_DATABASE_URL", pg.uri)
+            m, ch = make(league, PostgresState(pg.uri)), Channel()
+            post = await ask(m, ch, desk="hater")
+            await answer(m, post, ["Nobody can guard me.", "", "", "", "Watch."])
+            row = await (await conn.execute("SELECT status, journalist_id, related_players, body FROM pact_private.editorial_articles")).fetchone()
+            assert row[:3] == ("review", "dax-bramble", ["JohnnyNoHands"]) and '"Nobody can guard me."' in row[3]
+            saved = (await (await conn.execute("SELECT payload FROM pact_private.bot_state WHERE name='media.json'")).fetchone())[0]
+            assert saved["sessions"][str(post.id)]["status"] == "drafted"
+            await conn.close()
+        run(go())
+
+
+def test_conflicting_save_is_retried_then_reported(league, ai):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        real, n = m.agent.put_state, []
+
+        async def flaky(*a):
+            n.append(1)
+            return False if len(n) == 1 else await real(*a)
+        m.agent.put_state = flaky
+        assert (await m._update(post.id, lambda s: {**s, "status": "answered"}))["status"] == "answered"
+        m.agent.put_state = AsyncMock(return_value=False)
+        with pytest.raises(StateError):
+            await m._update(post.id, lambda s: s)
+    run(go())

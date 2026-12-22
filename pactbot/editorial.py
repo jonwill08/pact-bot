@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 from . import journalists, llm
 from .editorial_facts import (
     flatten_allowed,
+    interview_quote,
     packet_for_game,
     packet_for_moves,
     prompt_for,
@@ -257,6 +258,14 @@ def fallback_article(desk: str, facts: dict) -> dict:
                else "Opinion from posted contracts and Season 3 awards. Season 4 has 0 games.")
         paras = [{"kind": "fact", "text": f"{p['facts']} {p.get('sample') or ''}".strip()} for p in facts.get("players") or []]
         paras.append({"kind": "opinion", "text": "Those are the ledger items. What they mean on the floor is still unplayed: " + ", ".join(names) + "."})
+        paras.append({"kind": "fact", "text": sample})
+    elif facts.get("kind") == "interview":
+        headline = f"{facts['player']} takes questions from {j['name']}."
+        dek = f"{j['name']} asked. {facts['player']} answered in the league Discord."
+        paras = []
+        for qa in facts["interview"]:
+            paras.append({"kind": "fact", "text": f"{j['name']}: {qa['question']}"})
+            paras.append({"kind": "fact", "text": f"{facts['player']}: {interview_quote(qa['answer'])}"})
         paras.append({"kind": "fact", "text": sample})
     elif facts.get("kind") == "game":
         g = facts.get("game") or {}
