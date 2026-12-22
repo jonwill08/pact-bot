@@ -33,7 +33,8 @@ def test_png_sizes():
     from PIL import Image
     for size, dim in SIZES.items():
         im = Image.open(io.BytesIO(render_png(payload, size)))
-        assert im.size == dim
+        assert im.width == dim[0]
+        assert im.height == dim[1] if size == "preview" else im.height <= dim[1]  # posters end where the content does
 
 
 def test_missing_logo_and_optional_stats():

@@ -102,16 +102,24 @@ def render_game(p, size="poster"):
 
 def render_transaction(p,size="poster"):
     team=p.get("team") or "League"
-    kind=str(p.get("tx_kind") or "Transaction").replace("-"," ").upper()
+    kind=str(p.get("tx_kind") or "Transaction").upper()
+    others=[t for t in p.get("teams",[]) if t and t!=team]
+    partner=others[0] if kind=="TRADE" and len(others)==1 else None
     f,y=_base(size,"Confirmed transaction",kind," · ".join(filter(None,[p.get("season_label"),p.get("date")])),p)
     c,m=f.compact,f.margin
     h=155 if c else 345
     _card(f,m,y,f.w-2*m,h)
     mark=100 if c else 220
-    f.paste_mark(load_mark(team,(mark,mark)),(m+20,y+(h-mark)//2))
+    if partner:  # both teams, so the names don't read as one team's
+        pair=66 if c else 150
+        for i,t in enumerate((team,partner)):
+            f.paste_mark(load_mark(t,(pair,pair)),(m+20+(mark-pair)//2,y+(h-2*pair)//3+i*(pair+(h-2*pair)//3)))
+    else:
+        f.paste_mark(load_mark(team,(mark,mark)),(m+20,y+(h-mark)//2))
     x=m+mark+42
     width=f.w-m-x-24
-    f.fit(B.short_team(team),x,y+18 if c else y+42,width,22 if c else 34,fill=B.MUTED)
+    label=f"{B.short_team(team)} and {B.short_team(partner)}" if partner else B.short_team(team)
+    f.fit(label,x,y+18 if c else y+42,width,22 if c else 34,fill=B.MUTED)
     names=", ".join(p.get("who") or []) or "Confirmed move"
     y0=y+52 if c else y+110
     y0=_paragraph(f,names,x,y0,width,y+h-12,32 if c else 47,fill=B.INK)
@@ -123,8 +131,7 @@ def render_transaction(p,size="poster"):
         f.text("RECORDED DETAILS",m,y,16 if c else 24,bold=True)
         y+=30 if c else 44
         y=_paragraph(f,note,m,y,f.w-2*m,f.content_end-(30 if c else 44),22 if c else 32,fill=B.INK)
-    others=[t for t in p.get("teams",[]) if t and t!=team]
-    if others:
+    if others and not partner:
         f.fit("Also involved: "+", ".join(B.short_team(t) for t in others),m,y+6,f.w-2*m,17 if c else 26,bold=False,fill=B.MUTED)
     return f
 
@@ -261,6 +268,12 @@ def render_ladder(p,size="poster"):
 
 
 def render(payload: dict, size: str = "poster") -> Frame:
+    frame=_render(payload,size)
+    frame.trim()
+    return frame
+
+
+def _render(payload: dict, size: str) -> Frame:
     kind=payload.get("kind") or "game"
     if kind in ("game","series","championship"):
         return render_game(payload,size)

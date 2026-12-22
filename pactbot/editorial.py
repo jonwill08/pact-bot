@@ -87,6 +87,16 @@ async def facts_for_angle(angle: str) -> dict:
         col = fraud_items(league)
         if not col.get("ready"):
             raise ValueError(col.get("reason") or "Fraud Watch needs logged games.")
+        # The site publishes the full board (players too). Use it when it covers the same games.
+        logged = sum(not g.get("playoff") for g in league.games(col["season"]))
+        published = (((league.raw.get("graphics_data") or {}).get(col["season"]) or {}).get("boards") or {}).get("fraud") or {}
+        if published.get("ready") and published.get("games") == logged and published.get("rows"):
+            # Rows read "Name: Name averages ... · next fact". Drop the label and the separators.
+            col["items"] = [str(r).split(": ", 1)[-1].replace(" · ", " ") for r in published["rows"]]
+            subjects = {str(r).split(": ", 1)[0] for r in published["rows"]}
+        else:
+            subjects = set()
+        names = sorted(subjects & {p.get("player") for p in league.season(col["season"]).get("players", [])})
         facts = {
             "angle": "fraud-watch",
             "kind": "column",
@@ -94,7 +104,7 @@ async def facts_for_angle(angle: str) -> dict:
             "sample_size": col["sample_size"],
             "disclaimer": col["reason"],
             "items": col["items"],
-            "related_players": [],
+            "related_players": names,
             "related_teams": col.get("related_teams", []),
             "event_ids": [f"fraud-watch:s{col['season']}"],
             "unknown": ["Fraud Watch is opinion from logged stats. It is not an official rating or badge."],
@@ -179,6 +189,18 @@ def parse_model_json(text: str) -> dict | None:
     return data
 
 
+def top_lines(box: list[dict]) -> str:
+    """The best lines on each side, exactly as logged."""
+    out = []
+    for team in dict.fromkeys(p.get("team") for p in box):
+        best = sorted((p for p in box if p.get("team") == team and p.get("note") != "Graded out"),
+                      key=lambda p: -(p.get("game_score") or 0))[:3]
+        if best:
+            out.append(f"{team}: " + "; ".join(f"{p['gamertag']} {p['pts']} pts, {p['reb']} reb, {p['ast']} ast"
+                                               for p in best) + ".")
+    return " ".join(out)
+
+
 def fallback_article(desk: str, facts: dict) -> dict:
     """Deterministic narration used when the provider is down. Still grounded in FACTS."""
     j = journalist(desk)
@@ -238,15 +260,19 @@ def fallback_article(desk: str, facts: dict) -> dict:
     elif facts.get("kind") == "game":
         g = facts.get("game") or {}
         headline = g.get("recap") or f"{' vs '.join(g.get('teams') or [])} {g.get('score')}"
-        dek = f"{g.get('label') or 'Logged game'}" + (f" · {g['date']}" if g.get("date") else "")
+        dek = (g.get("label") or " vs ".join(g.get("teams") or []) or "Logged game") + (f" · {g['date']}" if g.get("date") else "")
         paras = [
             {"kind": "fact", "text": headline},
+            {"kind": "fact", "text": top_lines(facts.get("box") or [])},
             {"kind": "fact", "text": sample},
         ]
     else:
         rows = facts.get("moves") or []
-        headline = "Posted league development."
-        dek = sample
+        first = rows[0] if rows else {}
+        note = re.split(r"(?<=[.!?])\s", str(first.get("note") or "").strip())[0]
+        headline = note if 0 < len(note) <= 160 else (
+            f"{first.get('team')}: {first.get('type')} {', '.join(first.get('who') or [])}" if first else "Posted league development.")
+        dek = "From the posted transaction log."
         line = "; ".join(
             f"{m.get('date')} {m.get('team')} {m.get('type')} {', '.join(m.get('who') or [])}"
             for m in rows
@@ -266,7 +292,12 @@ def fallback_article(desk: str, facts: dict) -> dict:
     return {"headline": headline[:160], "dek": dek[:400], "paragraphs": paras}
 
 
-async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None, cfg: llm.AIConfig | None = None) -> dict:
+NO_COMMENTARY = "The AI writer didn't return usable commentary. Nothing was saved, so you can try again."
+
+
+async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None, cfg: llm.AIConfig | None = None,
+                  require_ai: bool = False) -> dict:
+    """require_ai: raise instead of returning a facts-only column when the AI writer is on but gave nothing usable."""
     cfg = cfg or llm.load_config()
     draft = None
     if cfg.enabled:
@@ -288,17 +319,26 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
         # Keep the verified claims and title exactly as computed. The model may add
         # interpretation, never substitute a factual paragraph or quote.
         _, tags = flatten_allowed(facts)
+        seasons = {str(facts.get("season") or "").removeprefix("s"),
+                   *re.findall(r"\bseason (\d+)\b", json.dumps(facts), flags=re.I)}
         def safe_opinion(text):
             # Do not let commentary smuggle new statistical claims. Gamertags
             # containing digits are still allowed; all opinions require review.
             for tag in sorted(tags, key=len, reverse=True):
                 text = re.sub(re.escape(tag), "", text, flags=re.I)
+            # Naming a season that FACTS names is not a statistical claim.
+            text = re.sub(r"\bseason (\d+)\b", lambda m: "" if m[1] in seasons else m[0], text, flags=re.I)
             return not re.search(r'\d|["“”]', text)
+        # Check each paragraph alone, so one bad line doesn't cost the whole column.
         opinions = [{"kind": "opinion", "text": p["text"]} for p in draft["paragraphs"]
-                    if p["kind"] == "opinion" and safe_opinion(p["text"])][:5]
+                    if p["kind"] == "opinion" and safe_opinion(p["text"])
+                    and not validate_article({**verified, "paragraphs": verified["paragraphs"] + [p]}, facts, desk)][:5]
         draft = {**verified, "paragraphs": verified["paragraphs"] + opinions}
     else:
+        opinions = []
         draft = verified
+    if require_ai and cfg.enabled and not opinions:
+        raise ValueError(NO_COMMENTARY)
     errors = validate_article(draft, facts, desk)
     if errors:
         log.warning("editorial grounding failed (%s): %s", desk, errors)
@@ -438,7 +478,8 @@ def _bool_setting(value, default=False) -> bool:
     return str(value).strip().lower() in ("1", "true", "yes")
 
 
-async def generate_for_facts(desk: str, facts: dict, store: EditorialStore | None = None, http=None, cfg=None) -> dict:
+async def generate_for_facts(desk: str, facts: dict, store: EditorialStore | None = None, http=None, cfg=None,
+                             require_ai: bool = False) -> dict:
     if desk not in journalists.DESKS:
         raise ValueError("Unknown journalist desk")
     if store is None:  # local preview helper only; never used by production entry points
@@ -452,7 +493,7 @@ async def generate_for_facts(desk: str, facts: dict, store: EditorialStore | Non
             return dict(existing, stored=True, duplicate=True)
         if await store.count_today() >= max_per_day():
             raise ValueError("Editorial daily draft limit reached")
-        draft = await narrate(desk, facts, http=http, cfg=cfg)
+        draft = await narrate(desk, facts, http=http, cfg=cfg, require_ai=require_ai)
         row = article_row(desk, facts, draft, status="review")
         slug = await store.insert_article(row)
         if not slug:
@@ -496,7 +537,10 @@ async def maybe_after_event(kind: str, payload: dict, league_raw: dict | None = 
         for desk in desks:
             if await store.count_today() >= max_per_day():
                 break
-            out.append(await generate_for_facts(desk, facts, store=store))
+            try:
+                out.append(await generate_for_facts(desk, facts, store=store))
+            except Exception:
+                log.exception("editorial draft failed (%s)", desk)
         return out
     except Exception:
         log.exception("editorial after-event failed")

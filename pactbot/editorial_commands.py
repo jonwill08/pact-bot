@@ -37,7 +37,7 @@ def setup(tree: app_commands.CommandTree, guild: discord.Object) -> None:
         try:
             facts = await editorial.facts_for_angle(angle)
             desk = desk or editorial.DEFAULT_DESKS.get(angle, "reporter")
-            row = await editorial.generate_for_facts(desk, facts, store=editorial.EditorialStore())
+            row = await editorial.generate_for_facts(desk, facts, store=editorial.EditorialStore(), require_ai=True)
             label = "Already saved" if row.get("duplicate") else "Drafted for review"
             await inter.followup.send(
                 f"{label}: **{row['headline']}** · {row['desk']} · `{row['slug']}` · {row['status']}",

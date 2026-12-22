@@ -6,7 +6,7 @@ from io import BytesIO
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 from . import brand
 
@@ -114,6 +114,23 @@ class Frame:
         self.fit(line, self.margin, y + (13 if self.compact else 22),
                  self.w - 2 * self.margin, 15 if self.compact else 20,
                  bold=False, fill=brand.MUTED)
+
+    def trim(self, gap: int = 34) -> None:
+        """Close the empty space between the content and the footer. Posters only; previews need a fixed size."""
+        if self.compact:
+            return
+        end = self.content_end
+        body = self.img.crop((0, 0, self.w, end))
+        used = ImageChops.difference(body, Image.new("RGB", body.size, brand.ICE)).getbbox()
+        bottom = (used[3] if used else 0) + gap
+        if bottom >= end:
+            return
+        footer = self.img.crop((0, end, self.w, self.h))
+        out = Image.new("RGB", (self.w, bottom + footer.height), brand.ICE)
+        out.paste(self.img.crop((0, 0, self.w, bottom)), (0, 0))
+        out.paste(footer, (0, bottom))
+        self.img, self.h = out, out.height
+        self.refresh()
 
     def rounded(self, box: tuple[int, int, int, int], fill, radius: int = 18) -> None:
         self.draw.rounded_rectangle(box, radius=radius, fill=fill)
