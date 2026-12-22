@@ -1,6 +1,7 @@
 """Player media questions: asking, answering as a non-admin, saving, and drafting the column. No Discord, AI or live data."""
 import asyncio
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -99,7 +100,9 @@ def ai(monkeypatch):
         calls.append((cfg.model, system, prompt))
         if '"questions"' in system:
             return json.dumps({"questions": GOOD_QS})
-        return json.dumps(article(json.loads(prompt.split("FACTS\n", 1)[1].split("\n\nYOUR LAST DRAFT")[0])))
+        who = re.search(r"You interviewed (.+?)\. Write", system)[1]
+        said = re.findall("^" + re.escape(who) + " said: (.+)$", prompt, re.M)
+        return json.dumps(article({"player": who, "interview": [{"answer": a} for a in said]}))
     monkeypatch.setattr(llm, "complete_text", fake)
     return calls
 
@@ -583,6 +586,7 @@ STORY = {"player": "SLIMEMAL80", "questions": ["Who scores?", "Is VenmoNote stay
     ("They went 11-4.", "record or score"),
     ("Tess Harlan: Who scores?", "transcript"),
     ("Team Algorithm still has money, and Team Vee does not.", "has no tokens left"),
+    ("Quillon would understand.", "borrows from the example"),
     ("Sources say they are done.", "banned word")])
 def test_article_paragraph_checks(text, why):
     from pactbot.editorial_facts import article_problems
@@ -590,7 +594,7 @@ def test_article_paragraph_checks(text, why):
     assert got == [] if why is None else any(why in g for g in got), got
 
 
-def test_article_is_sent_back_once_then_trimmed_or_refused(monkeypatch):
+def test_article_is_sent_back_then_trimmed_or_refused(monkeypatch):
     facts = packet_for_interview(STORY, 1, "4")
     good = article(facts)
     bad = {**good, "paragraphs": [*good["paragraphs"][:3], "VenmoNote averaged 99 points.", *good["paragraphs"][3:]]}
@@ -607,15 +611,48 @@ def test_article_is_sent_back_once_then_trimmed_or_refused(monkeypatch):
         return run(editorial.narrate("reporter", facts, cfg=CFG, require_ai=True))
     done = writer(bad, good)
     assert len(asked) == 2 and "paragraph 4: number not in the data: 99" in asked[1] and "99" not in json.dumps(done)
-    assert "99" not in json.dumps(writer(bad, bad)) and len(asked) == 2      # one bad paragraph is cut
+    assert "99" not in json.dumps(writer(bad, bad, bad)) and len(asked) == 3   # one bad paragraph is cut
     writer(good)
     assert len(asked) == 1
+    stiff = {**good, "paragraphs": [*good["paragraphs"], "VenmoNote signed for 2 yrs + player option."]}
+    assert "contract shorthand" not in json.dumps(writer(stiff, good)) and "contract shorthand" in asked[1]
+    assert "2 yrs" in json.dumps(writer(stiff, stiff, stiff))                  # stiff is not wrong, so it can still run
     lead = {**good, "paragraphs": ["They scored 99 points.", *good["paragraphs"][1:]]}
-    with pytest.raises(ValueError, match="wrong twice"):
-        writer(lead, lead)
+    with pytest.raises(ValueError, match="kept getting"):
+        writer(lead, lead, lead)
     dull = {**good, "paragraphs": ["Nothing.", "To.", "See.", "Here."]}
-    with pytest.raises(ValueError, match="wrong twice"):
-        writer(dull, dull)
+    with pytest.raises(ValueError, match="kept getting"):
+        writer(dull, dull, dull)
+
+
+@pytest.mark.parametrize("text,ok", [
+    ("VenmoNote scored 12.9 points a game and won with the same five every night.", True),
+    ("VenmoNote had 12.9 points, 0.4 rebounds, 1.4 assists and a 10-4 record.", False),
+    ("Season 3 ended in Round 1 for B Evans 4 and rkwilli35_.", True),           # names, not stats
+    ("They signed on Dec 17.", False), ("A 2 yrs + player option deal.", False),
+    ("Both lines are their claim.", False), ("The first game is still unplayed.", False),
+    ('"No Season 4 games yet," SLIMEMAL80 said.', True)])
+def test_stat_sheet_writing_is_spotted(text, ok):
+    from pactbot.editorial_facts import style_problems
+    s = {**STORY, "answers": [{"question": "Who?", "answer": "No Season 4 games yet"}]}
+    facts = packet_for_interview(s, 1, "4")
+    facts["related_players"] += ["B Evans 4"]
+    assert (style_problems(text, facts) == []) is ok
+
+
+def test_writer_gets_short_notes_about_who_came_up(league):
+    from pactbot.editorial_facts import people_in
+    assert people_in(league, "Will Johnny cut it for Mace? Nah, VenmoNote.") == ["JohnnyNoHands", "VenmoNote"]   # not everyday words or team names
+    s = {"player": "SLIMEMAL80", "questions": [], "facts": team_background(league, "SLIMEMAL80"),
+         "answers": [{"question": "Who leads?", "answer": "Johnny, every night."}]}
+    facts = packet_for_interview(s, 1, "4", league)
+    system, user = prompt_for("reporter", facts)
+    notes = "\n".join(facts["notes"])
+    assert "SLIMEMAL80 is the captain of Team Algorithm." in notes and "JohnnyNoHands averaged 13.9 points" in notes
+    assert "VenmoNote" not in notes and "{" not in user and len(user) < 3000 and "Johnny, every night." in user
+    assert "EXAMPLE" in system and "Quillon" in system
+    league.raw["hidden"] = {"JohnnyNoHands": "X"}
+    assert "13.9" not in "\n".join(packet_for_interview(s, 1, "4", league)["notes"])
 
 
 def test_old_transcript_drafts_are_rewritten_in_place(league, ai, store):
