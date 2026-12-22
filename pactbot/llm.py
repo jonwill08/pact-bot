@@ -23,6 +23,7 @@ import httpx
 log = logging.getLogger("pactbot.llm")
 
 XAI_URL = "https://api.x.ai/v1/messages"
+XAI_RESPONSES_URL = "https://api.x.ai/v1/responses"  # the xAI endpoint that takes a reasoning effort
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 DEFAULT_XAI_MODEL = "grok-4.7"
 DEFAULT_XAI_CHAT_MODEL = "grok-4.20-0309-non-reasoning"
@@ -180,11 +181,30 @@ def swap_images_for_note(messages: list) -> bool:
     return hit
 
 
-async def complete_text(http: httpx.AsyncClient, cfg: AIConfig, system: str, user: str, max_tokens: int = 8000) -> str:
+async def _complete_with_effort(http: httpx.AsyncClient, cfg: AIConfig, system: str, user: str, max_tokens: int, effort: str) -> str | None:
+    """One xAI Responses call at a set reasoning effort. None when xAI turned the request down."""
+    r = await http.post(XAI_RESPONSES_URL, headers={"authorization": f"Bearer {cfg.key}"}, json={
+        "model": cfg.model, "instructions": system, "input": user, "reasoning": {"effort": effort},
+        "max_output_tokens": max_tokens, "store": False})
+    if r.status_code >= 400:
+        log.warning("%s API %s at %s effort for model %s: %s", cfg.name, r.status_code, effort, cfg.model, _reason(r, cfg))
+        return None
+    parts = [c.get("text") or "" for item in r.json().get("output") or [] if item.get("type") == "message"
+             for c in item.get("content") or [] if c.get("type") == "output_text"]
+    return "\n".join(p for p in parts if p).strip()
+
+
+async def complete_text(http: httpx.AsyncClient, cfg: AIConfig, system: str, user: str, max_tokens: int = 8000,
+                        effort: str | None = None) -> str:
     """One non-tool Messages call. Empty string when the provider is off or the body has no text.
-    max_tokens leaves room for the model's reasoning as well as the answer."""
+    max_tokens leaves room for the model's reasoning as well as the answer.
+    effort ("low", "medium", "high"): how long Grok's main model thinks first. Left out, it uses its slowest default."""
     if not cfg.enabled:
         return ""
+    if effort and cfg.provider == "xai" and cfg.model != cfg.chat_model:
+        text = await _complete_with_effort(http, cfg, system, user, max_tokens, effort)
+        if text:
+            return text
     body = {
         "model": cfg.model,
         "max_tokens": max_tokens,

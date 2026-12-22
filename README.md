@@ -470,17 +470,19 @@ the Season 4 sample drafts, then set `EDITORIAL_AUTO_GENERATE=0` and
 An admin runs `/media-questions player:` (optional `topic`, `about`, `desk`, `count`) or tags the bot, like "@PACT 2K League
 have Dax ask JohnnyNoHands about his contract". The journalist's questions go up in that channel and ping the player.
 
-1. The quick chat model writes up to five questions from that player's own stats, awards, contract and last game.
+1. The quick chat model (the main model, at low effort, for Dax) writes up to five questions from that player's own stats, awards, contract and last game.
    With `about: team` ("ask SonSonder about his team, not himself") they come from the team's results, roster, contracts,
    recent moves and last games instead, and the player's own stats stay out of it.
-   Questions with a number that isn't in the league data are dropped.
+   Questions with a number that isn't in the league data, a wrong token count, play-by-play, or a champion called a
+   failure are dropped (`claim_problem` in `editorial_facts.py`). A new set replaces that player's unanswered one.
 2. Only the named player can use the **Answer** button. They don't need to be an admin, and they can skip questions.
    Only players and captains in the league data can be tagged, one at a time, never a role, @everyone or @here.
    The bot must know their gamertag (tell it who they are first if it doesn't).
 3. Answers are saved in private state as `media.json`. No migration is needed.
 4. The journalist's column is drafted into the same review queue as every other column, with the answers quoted word for
    word (double quotes become single quotes). An admin publishes it on the site's Pact Network desk or with
-   `/editorial-publish`. If drafting fails, the answers stay saved and an admin can press **Write the column**.
+   `/editorial-publish`. If drafting fails, the answers stay saved and an admin can press **Write the column**. The bot also
+   retries unwritten columns from the last three days when it starts.
 
 Column drafts count toward `EDITORIAL_MAX_PER_DAY`. Code: `pactbot/media.py`, tests: `tests/test_media_questions.py`.
 

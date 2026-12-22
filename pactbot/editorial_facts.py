@@ -8,6 +8,7 @@ from typing import Any
 
 from .journalists import journalist
 from . import moves as M
+from .league_rules import ROSTER_MAX
 from .recap import game_score, recap, short
 
 FORBIDDEN_HINTS = (
@@ -166,25 +167,90 @@ def packet_for_moves(moves: list[dict], season: str, revision: int | None, pid: 
     return facts
 
 
+def _round(name: str) -> str:
+    """'Round 1 · #1 Algorithm vs #8 Mace' -> 'Round 1', 'Final · ...' -> 'the Final'."""
+    name = str(name or "").split(" · ")[0]
+    return name if re.search(r"\d", name) else f"the {name}"
+
+
+def season_outcome(season: dict, team: str) -> str:
+    """How a team's season ended, in words, so nobody has to work it out from series scores."""
+    mine = [x for x in season.get("series") or [] if team in (x["a"], x["b"])]
+    if not mine:
+        return "won the title" if season.get("champion") == team else "played no playoff games"
+    last = mine[-1]
+    first = last["a"] == team
+    other = last["b"] if first else last["a"]
+    won, lost = (last["wa"], last["wb"]) if first else (last["wb"], last["wa"])
+    if season.get("champion") == team:
+        return f"WON THE TITLE, beating {other} {won}-{lost} in {_round(last['round'])}"
+    return f"lost to {other} {lost}-{won} in {_round(last['round'])}"
+
+
+def game_result(game: dict, team: str) -> str:
+    us, them = sorted(game["sides"], key=lambda sd: sd["team"] != team)
+    return f"{game.get('label')}: {'beat' if us['pts'] > them['pts'] else 'lost to'} {them['team']} {us['pts']}-{them['pts']}"
+
+
+CARRIED = " · signed in an earlier season, not a new deal or an extension"
+
+
+def season_status(league) -> str:
+    n = league.recording
+    if league.season(n).get("games"):
+        return f"Season {n} is under way."
+    return f"It is the offseason. Season {n} has not started and no Season {n} games have been played."
+
+
+# In the log these are notes to the site's editor, not news.
+_LOG_NOTE = re.compile(r"not given|not posted|not received|aren.t known|isn.t known|needed|disputed|shown (on|in)|posted as|replaces", re.I)
+_MOVE_WORDS = {"re-signed": "re-signed", "extension": "extended", "signed": "signed", "waived": "waived", "released": "released",
+               "cut": "cut", "option": "picked up the option on"}
+
+
+def deal_terms(row: list) -> str:
+    """A sheet row's terms, saying so when the deal isn't new, so nobody asks about signing it this offseason."""
+    terms, note = str(row[2]), str(row[5] if len(row) > 5 else "")
+    if re.search(r"\d left\)", terms) or "finished year off" in note:
+        return terms + CARRIED
+    return terms
+
+
+def plain_move(m: dict) -> str | None:
+    """One logged move as a plain sentence, or None when the log entry isn't really a move."""
+    who, team, kind = ", ".join(str(w) for w in m.get("who") or []), m.get("team"), str(m.get("type") or "").lower()
+    note = str(m.get("note") or "")
+    if not who or "roster post" in note:
+        return None
+    if kind == "trade":
+        kept = " ".join(s for s in re.split(r"(?<=[.!?])\s+", note) if not _LOG_NOTE.search(s))
+        if not kept or re.search(r"known", note):
+            return f"{team} made a trade for {who}. What it cost isn't known, so don't guess."
+        return kept
+    if kind not in _MOVE_WORDS:
+        return None
+    return f"{team} {_MOVE_WORDS[kind]} {who}."
+
+
 def player_background(league, tag: str) -> dict:
     """What a journalist may bring up with one player: seasons, awards, team, contract and last game, all from league data."""
-    out: dict = {"player": tag, "awards": league.awards_for(tag)}
+    out: dict = {"player": tag, "now": season_status(league), "awards": league.awards_for(tag)}
     recording = league.season(league.recording)
     out["team"] = next((t for t, names in (recording.get("rosters") or {}).items() if tag in names), None) or league.current_team(tag)
     for sheet in league.raw.get("contracts_s4") or []:
         row = next((r for r in sheet.get("rows") or [] if len(r) > 2 and r[1] == tag and M.active(r)), None)
         if row:
-            out["contract"] = {"season": "Season 4", "team": sheet.get("team"), "terms": row[2]}
+            out["contract"] = {"season": "Season 4", "team": sheet.get("team"), "terms": deal_terms(row)}
     if tag in (league.raw.get("hidden") or {}):
         out["note"] = "This player's stats are hidden. Don't ask about or mention any numbers."
         return out
     lines = {s: season3_lines(league.season(s)).get(tag) for s in league.seasons()}
-    out["seasons"] = [{"season": f"Season {s}", **line} for s, line in lines.items() if line]
+    out["seasons"] = [{"season": f"Season {s}", **line, "team_finish": season_outcome(league.season(s), line["team"])}
+                      for s, line in lines.items() if line]
     game = next((g for g in reversed(league.games()) for sd in g["sides"] for p in sd["players"] if p["p"] == tag), None)
     if game:
-        line = next(p for sd in game["sides"] for p in sd["players"] if p["p"] == tag)
-        out["last_game"] = {"season": f"Season {league.current}", "game": game.get("label"), "date": game.get("date"),
-                            "score": ", ".join(f"{sd['team']} {sd['pts']}" for sd in game["sides"]),
+        side, line = next((sd["team"], p) for sd in game["sides"] for p in sd["players"] if p["p"] == tag)
+        out["last_game"] = {"season": f"Season {league.current}", "date": game.get("date"), "result": game_result(game, side),
                             "line": {k: line.get(k) for k in ("pts", "reb", "ast", "stl", "blk", "to", "fg", "tp")}}
     return out
 
@@ -207,23 +273,30 @@ def team_background(league, tag: str) -> dict | None:
     hidden = set(league.raw.get("hidden") or {})
     recording = league.season(league.recording)
     captain = (recording.get("captains") or league.season().get("captains") or {}).get(team)
-    out: dict = {"about": "team", "player": tag, "team": team, "role": "captain" if tag == captain else "player"}
+    out: dict = {"about": "team", "player": tag, "team": team, "role": "captain" if tag == captain else "player",
+                 "now": season_status(league)}
     out["results"] = []
     for s in league.seasons():
         d = league.season(s)
         row = next((t for t in d.get("standings") or [] if t["team"] == team), None)
         if row:
-            out["results"].append({
-                "season": f"Season {s}", "wins": row["w"], "losses": row["l"], "points_for": row["pf"], "points_against": row["pa"],
-                "won_title": d.get("champion") == team,
-                "playoffs": [f"{x['round']}: {x['a']} {x['wa']}, {x['b']} {x['wb']}" for x in d.get("series") or [] if team in (x["a"], x["b"])]})
+            out["results"].append({"season": f"Season {s}", "record": f"{row['w']}-{row['l']}", "finish": season_outcome(d, team)})
     last = league.season()
     lines = season3_lines(last)
     names = {n: None for n in (recording.get("rosters") or {}).get(team) or (last.get("rosters") or {}).get(team) or []}
     sheet = next((t for t in league.raw.get("contracts_s4") or [] if t.get("team") == team), None)
     if sheet:
-        out["season4_tokens"] = {"used": sheet.get("used"), "cap": sheet.get("cap")}
-        names.update({r[1]: r[2] for r in sheet.get("rows") or [] if len(r) > 2 and r[1] and M.active(r)})
+        used, cap = sheet.get("used"), sheet.get("cap")
+        if isinstance(used, int) and isinstance(cap, int):
+            out["season4_tokens"] = {
+                "used": used, "cap": cap, "left": cap - used,
+                "meaning": "Tokens are contract budget, not games. Each contract year left costs one. Tokens left are unspent, and adding a player "
+                           "also takes an open roster spot. There is no deadline to use them.",
+                "left_on_other_teams": {t["team"]: t["cap"] - t["used"] for t in league.raw["contracts_s4"]
+                                        if t.get("team") != team and isinstance(t.get("cap"), int) and isinstance(t.get("used"), int)}}
+        rows = [r for r in sheet.get("rows") or [] if len(r) > 2 and M.active(r)]
+        out["roster_spots"] = {"players_besides_captain": len(rows), "max": ROSTER_MAX, "open": max(0, ROSTER_MAX - len(rows))}
+        names.update({r[1] or re.sub(r"\s*\(.*?\)", "", str(r[0])): deal_terms(r) for r in rows})
     out["roster"] = []
     for name, terms in names.items():
         row = {"gamertag": name, **({"captain": True} if name == captain else {}), **({"contract": terms} if terms else {})}
@@ -233,12 +306,58 @@ def team_background(league, tag: str) -> dict | None:
                                   **{k: stats["regular_season"].get(k) for k in ("games", "points", "rebounds", "assists")}}
         out["roster"].append(row)
     named = re.compile(r"\b" + re.escape(short(team)) + r"\b")
-    out["recent_moves"] = [{"date": m.get("d"), "team": m.get("team"), "type": m.get("type"), "who": m.get("who"), "note": m.get("note")}
-                           for m in league.raw.get("transactions") or [] if m.get("team") == team or named.search(m.get("note") or "")][-8:]
-    out["last_games"] = [{"season": f"Season {league.current}", "game": g.get("label"),
-                          "score": ", ".join(f"{sd['team']} {sd['pts']}" for sd in g["sides"])}
-                         for g in league.games() if any(sd["team"] == team for sd in g["sides"])][-5:]
+    moves = [(m.get("d"), plain_move(m)) for m in league.raw.get("transactions") or []
+             if m.get("team") == team or named.search(m.get("note") or "")]
+    out["recent_moves"] = [{"date": str(d or "").split(" · ")[0], "move": text} for d, text in moves if text][-8:]
+    out["last_games"] = [f"Season {league.current} {game_result(g, team)}" for g in league.games()
+                         if any(sd["team"] == team for sd in g["sides"])][-5:]
     return out
+
+
+_NUMBER_WORDS = {w: str(i) for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen".split())}
+# Box scores have final scores only, so nothing in the data can back these up.
+_PLAY_BY_PLAY = re.compile(r"\b(blow|blew|blowing|blown|lose|losing|lost)\b[^.?!]*\blead\b|\b(comeback|overtime|buzzer|halftime|(fourth|4th) quarter)\b")
+_POSITIONS = re.compile(r"\b(wing|backcourt|frontcourt|point guard|shooting guard|small forward|power forward|big man)\b")
+_LOSER_TALK = re.compile(r"\b(embarrass\w*|chok\w*|collaps\w*|blew|blow\w*|fail\w*|fell short|falling short)\b")
+
+
+def claim_problem(text: str, background: dict, asked: bool = False) -> str | None:
+    """A claim league data shows is wrong, or can't back up. None when nothing stands out.
+    asked: the player already answered it, so a loose word like "backcourt" isn't worth losing the answer over."""
+    low = re.sub(r"\b(" + "|".join(_NUMBER_WORDS) + r")\b", lambda m: _NUMBER_WORDS[m[0]], text.lower())
+    topic = str(background.get("topic") or "").lower()
+    if _PLAY_BY_PLAY.search(low):
+        return "play-by-play the box scores don't have"
+    spot = _POSITIONS.search(low)
+    if spot and spot[0] not in topic and not asked:
+        return f"position not in the data: {spot[0]}"
+    if "offseason" in str(background.get("now")) and re.search(r"\bgames? (left|remaining|to go)\b", low):
+        return "games left in the offseason"
+    finishes = [str(r.get("finish") or r.get("team_finish") or "") for r in background.get("results") or background.get("seasons") or []]
+    if finishes and finishes[-1].lower().startswith("won the title") and _LOSER_TALK.search(low) and re.search(r"\b(finals?|title|championship)\b", low):
+        return "calls the champions losers"
+    if re.search(r"\bdeadline\b", low) and "deadline" not in topic:
+        return "a deadline nobody set"
+    if re.search(r"\b(extension|extend\w*|re-?sign\w*|new (deal|contract)s?)\b", low):
+        deals = {r["gamertag"]: r.get("contract") for r in background.get("roster") or []} | {background.get("player"): background.get("contract")}
+        old = next((n for n, terms in deals.items() if n and CARRIED in str(terms) and n.lower() in text.lower()), None)
+        if old:
+            return f"calls {old}'s old deal new"
+    tokens = background.get("season4_tokens")
+    if tokens:
+        used, cap, left = tokens["used"], tokens["cap"], tokens["left"]
+        for a, b in re.findall(r"\b(\d+) (?:out )?of (?:\w+ )?(\d+)(?: \w+)? tokens?\b", low):
+            if (int(a), int(b)) not in ((used, cap), (left, cap)):
+                return f"wrong token count: {a} of {b}"
+        named = [n for t, n in tokens["left_on_other_teams"].items() if re.search(r"\b" + re.escape(short(t).lower()) + r"\b", low)]
+        for n in re.findall(r"\b(\d+) (?:\w+ )?tokens\b", low):
+            if int(n) not in (used, cap, left, *named):
+                return f"wrong token count: {n}"
+        others = list(tokens["left_on_other_teams"].values())
+        if left and sum(left >= n for n in others) * 2 >= len(others) and re.search(r"\b(tight|strapped|maxed|no room|out of (room|space|tokens))\b", low):
+            return "says they're out of room when they aren't"
+    return None
 
 
 def question_problem(text: str, facts: dict) -> str | None:
@@ -253,22 +372,27 @@ def question_problem(text: str, facts: dict) -> str | None:
             return f"off limits: {word}"
     allowed, _ = flatten_allowed(facts)
     loose = [n for n in numbers_in_text(text) if n not in allowed]
-    return f"ungrounded number {loose[0]}" if loose else None
+    return f"ungrounded number {loose[0]}" if loose else claim_problem(text, facts)
 
 
 def packet_for_interview(session: dict, message_id: int, season: str) -> dict:
     """Facts for a column built on a player's own answers. session is one entry of media.json."""
     background = session["facts"]
+    # Questions asked before a rule existed can carry a claim that's wrong. Those don't go on the site.
+    answers = [qa for qa in session["answers"] if not claim_problem(qa["question"], background, asked=True)]
+    if not answers:
+        raise ValueError("Every answered question made a claim the league data doesn't back up, so there's no column. Ask a new set.")
     asked, answered = len(session["questions"]), len(session["answers"])
     facts = {
         "kind": "interview",
         "season": f"s{season}",
         "event_ids": [f"interview:{message_id}"],
         "league_revision": None,
-        "sample_size": f"{session['player']} answered {answered} of {asked} questions in the league Discord. Answers are the player's own words.",
+        "sample_size": f"{session['player']} answered {answered} of {asked} questions in the league Discord. Answers are the player's own words."
+                       + (" Questions that got a fact wrong were left out." if len(answers) < answered else ""),
         "player": session["player"],
         "background": background,
-        "interview": session["answers"],
+        "interview": answers,
         "related_players": [session["player"]],
         "related_teams": [background["team"]] if background.get("team") else [],
         "unknown": ["Nothing outside these answers is known about what the player thinks or feels."],

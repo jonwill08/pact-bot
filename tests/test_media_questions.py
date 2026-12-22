@@ -11,7 +11,7 @@ from discord import app_commands
 
 from pactbot import editorial, llm, media
 from pactbot.data import League
-from pactbot.editorial_facts import packet_for_interview, player_background, prompt_for, question_problem, team_background, validate_article
+from pactbot.editorial_facts import CARRIED, packet_for_interview, player_background, prompt_for, question_problem, team_background, validate_article
 from pactbot.identity import Identity
 from pactbot.postgres_state import PostgresState
 from pactbot.state import StateError
@@ -87,7 +87,7 @@ def ai(monkeypatch):
     """Fake AI writer: questions or a column, whichever the prompt is for."""
     calls = []
 
-    async def fake(http, cfg, system, prompt, max_tokens=8000):
+    async def fake(http, cfg, system, prompt, max_tokens=8000, effort=None):
         calls.append((cfg.model, system, prompt))
         if '"questions"' in system:
             return json.dumps({"questions": GOOD_QS})
@@ -149,7 +149,7 @@ def test_background_uses_league_data_and_hides_hidden_players(league):
     league.raw["seasons"]["3"].update(champion="Team Algorithm", awards=[{"award": "MVP", "players": ["JohnnyNoHands"]}])
     facts = player_background(league, "JohnnyNoHands")
     last = facts["seasons"][-1]
-    assert facts["awards"] == ["S3 MVP"] and last["season"] == "Season 3" and last["won_title"] is True and facts["last_game"]["score"]
+    assert facts["awards"] == ["S3 MVP"] and last["season"] == "Season 3" and last["won_title"] is True and facts["last_game"]["result"]
     hidden = next(iter(league.raw["hidden"]))
     assert not {"seasons", "last_game"} & set(player_background(league, hidden))
 
@@ -158,15 +158,17 @@ def test_team_questions_use_team_facts(league, ai, store):
     league.raw["seasons"]["3"]["captains"] = {"Team Algorithm": "SLIMEMAL80"}
     league.raw["contracts_s4"] = [{"team": "Team Algorithm", "used": 9, "cap": 13, "rows": [
         ["Johnny", "JohnnyNoHands", "3 yrs (2 left)", "2 yrs", "ok", ""], ["Gone", "IvFlight", "Traded", None, "ok", ""]]}]
-    league.raw["transactions"] = [{"d": "Dec 1", "team": "Team Algorithm", "type": "Signed", "who": ["IvFlight"], "note": ""},
+    league.raw["transactions"] = [{"d": "Nov 1", "team": "Team Algorithm", "type": "Signed", "who": ["A", "B"], "note": "Mal's roster post. Date not given."},
+                                  {"d": "Dec 1", "team": "Team Algorithm", "type": "Signed", "who": ["IvFlight"], "note": "Gamertag needed."},
                                   {"d": "Dec 2", "team": "Team Vee", "type": "Trade", "who": ["CashoutAC"], "note": "Vee sends AC to Algorithm."},
                                   {"d": "Dec 3", "team": "Team Vee", "type": "Cut", "who": ["CashoutAC"], "note": "Vee cuts AC."}]
     facts = team_background(league, "SLIMEMAL80")
     assert facts["role"] == "captain" and facts["team"] == "Team Algorithm" and facts["results"] and facts["last_games"]
     deals = {r["gamertag"]: r.get("contract") for r in facts["roster"]}
-    assert deals["JohnnyNoHands"] == "3 yrs (2 left)"
+    assert deals["JohnnyNoHands"] == "3 yrs (2 left)" + CARRIED
     assert "last_played" not in next((r for r in facts["roster"] if r["gamertag"] == "SLIMEMAL80"), {})
     assert [m["date"] for m in facts["recent_moves"]] == ["Dec 1", "Dec 2"]
+    assert facts["recent_moves"][0]["move"] == "Team Algorithm signed IvFlight."   # editor's notes stay out
     assert team_background(league, "JohnnyNoHands")["role"] == "player"
     league.raw["hidden"] = {"JohnnyNoHands": "X"}
     assert "last_played" not in next(r for r in team_background(league, "SLIMEMAL80")["roster"] if r["gamertag"] == "JohnnyNoHands")
@@ -194,6 +196,9 @@ def test_main_model_steps_in_when_the_quick_one_gives_nothing(monkeypatch):
         return "" if cfg.model == "quick" else json.dumps({"questions": GOOD_QS})
     monkeypatch.setattr(llm, "complete_text", fake)
     assert run(media.write_questions(CFG, "hater", {"player": "X"}, 5)) == GOOD_QS
+    assert used == ["big"]                 # the hater starts on the main model
+    used.clear()
+    assert run(media.write_questions(CFG, "reporter", {"player": "X"}, 5)) == GOOD_QS
     assert used == ["quick", "big"]
 
 
@@ -204,7 +209,7 @@ def test_post_pings_only_the_player_and_saves(league, ai):
     assert [u.id for u in post.mentions.users] == [7] and post.mentions.everyone is False
     saved = m.agent.state.files["media.json"][0]["sessions"][str(post.id)]
     assert saved["player"] == "JohnnyNoHands" and saved["status"] == "open"
-    assert ai[0][0] == "quick" and "the repeat" in ai[0][2]
+    assert ai[0][0] == "big" and "the repeat" in ai[0][2]
 
 
 def test_nothing_is_posted_when_it_cannot_work(league, ai, monkeypatch):
@@ -259,6 +264,76 @@ def test_unsaved_post_is_taken_down(league, ai):
     m.agent.put_state = AsyncMock(return_value=False)
     assert run(m.ask(ch, PLAYER)) == media.STORAGE_DOWN
     ch.sent[0].delete.assert_awaited()
+
+
+CHAMPS = {"about": "team", "player": "SLIMEMAL80", "team": "Team Algorithm", "role": "captain", "now": "It is the offseason. Season 4 has not started.",
+          "results": [{"season": "Season 3", "record": "10-4", "finish": "WON THE TITLE, beating Team Vee 2-1 in the Final"}],
+          "roster": [{"gamertag": "B Evans 4", "contract": "2 yrs"}, {"gamertag": "VenmoNote", "contract": "2 yrs · guaranteed starter (1 left)" + CARRIED},
+                     {"gamertag": "rkwilli35_", "contract": "3 yrs (2 left)" + CARRIED}],
+          "season4_tokens": {"used": 9, "cap": 13, "left": 4, "left_on_other_teams": {"Team Tre": 7, "Team Cut": 0, "Team Vee": 1}},
+          "last_games": ["Season 3 Final G1: lost to Team Vee 46-71"]}
+
+
+@pytest.mark.parametrize("bad", [  # the first four were really asked on Dec 22
+    "Why did you waste four of your nine tokens on that bloated roster?",
+    "Why is your Season 4 cap space already this tight with only four games left to build?",
+    "After that Finals Game 1 embarrassment against Vee, how do you fix the front office mess you built?",
+    "After blowing that Game 1 lead in the Finals who gets cut first?",
+    "Why extend a wing to two years on this squad?", "Where did the other 6 tokens go?", "Why is the cap so tight?",
+    # and these came from Tess the same day
+    "Why did you guarantee VenmoNote a starting spot in the new contracts?", "How does rkwilli35_ 3-year extension change the plan?",
+    "After using 9 of 13 tokens what is the plan for the final 4 before the deadline?"])
+def test_false_claims_are_dropped(bad):
+    assert question_problem(bad, {**CHAMPS, "extra": "1 6"})
+
+
+@pytest.mark.parametrize("fine", [
+    "How does that 9 out of 13 token spend shape the Season 4 roster?",
+    "You have four tokens left, so who are you scared to pay?",
+    "Tre has 7 tokens left, so why should you feel safe?",
+    "Vee beat you 71-46 in Final G1, so was the title luck?",
+    "What convinced you to bring Freak_unapologetically back on the one-year deal?",
+    "Why does VenmoNote have a guaranteed starting spot?",
+    "Who carries you when nobody lets B Evans 4 shoot?"])
+def test_true_trash_talk_survives(fine):
+    assert question_problem(fine, CHAMPS) is None
+
+
+def test_an_answer_survives_a_loose_word_in_its_question():
+    from pactbot.editorial_facts import claim_problem
+    q = "How does adding CashoutAC change the backcourt approach?"
+    assert claim_problem(q, CHAMPS) and claim_problem(q, CHAMPS, asked=True) is None
+
+
+def test_season_finish_is_spelled_out(league):
+    from pactbot.editorial_facts import season_outcome
+    d = {"champion": "A", "series": [{"round": "Final · #1 A vs #2 B", "a": "A", "b": "B", "wa": 2, "wb": 1}]}
+    assert season_outcome(d, "A") == "WON THE TITLE, beating B 2-1 in the Final"
+    assert season_outcome(d, "B") == "lost to A 2-1 in the Final"
+    assert season_outcome(d, "C") == "played no playoff games"
+    assert "Champions didn't fail" in media.question_prompt("hater", CHAMPS, 5)[0]
+    assert "Champions didn't fail" not in media.question_prompt("reporter", CHAMPS, 5)[0]
+
+
+def test_new_set_replaces_the_unanswered_one(league, ai, store):
+    async def go():
+        m, ch = make(league), Channel()
+        old = await ask(m, ch)
+        ch.id, ch.fetch_message = 5, AsyncMock(return_value=old)
+        m.client = SimpleNamespace(get_channel=lambda _id: ch)
+        new = await ask(m, ch)
+        assert m.sessions[str(old.id)]["status"] == "replaced" and m.sessions[str(new.id)]["status"] == "open"
+        assert "replaced by a newer set" in old.edit.call_args.kwargs["content"] and old.edit.call_args.kwargs["view"] is None
+        i = inter(PLAYER, old)
+        await m.open_form(i)
+        assert "newer set" in said(i.response.send_message)
+        await answer(m, old, ["late"])
+        assert not store.rows
+        await answer(m, new, ["on time"])
+        assert len(store.rows) == 1
+        await ask(m, ch)
+        assert m.sessions[str(new.id)]["status"] == "drafted"   # answered sets are left alone
+    run(go())
 
 
 # ---------------- answering
@@ -344,6 +419,38 @@ def test_failed_column_can_be_retried_by_an_admin_only(league, ai, store, monkey
     run(go())
 
 
+def test_column_is_written_even_when_discord_leaves_out_the_message(league, ai, store):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        i = inter(PLAYER, post)
+        await m.open_form(i)
+        form = i.response.send_modal.call_args.args[0]
+        form.boxes[0]._value = "Still here."
+        await form.on_submit(inter(PLAYER, None))
+        await asyncio.gather(*m.tasks)
+        assert len(store.rows) == 1 and "waiting for an admin" in post.edit.call_args.kwargs["content"]
+    run(go())
+
+
+def test_unwritten_columns_are_picked_up_after_a_restart(league, ai, store):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        await m._update(post.id, lambda s: {**s, "status": "answered", "answered": discord.utils.utcnow().isoformat(),
+                                            "answers": [{"question": "After blowing that lead, what now?", "answer": "What lead?"},
+                                                        {"question": GOOD_QS[0], "answer": "Feels great."}]})
+        fresh = make(league, m.agent.state)
+        await fresh.load()
+        await fresh.resume()
+        await fresh.resume()
+        await asyncio.gather(*fresh.tasks)
+        assert len(store.rows) == 1 and fresh.sessions[str(post.id)]["status"] == "drafted"
+        assert "Feels great." in store.rows[0]["body"] and "What lead" not in store.rows[0]["body"]
+        assert "got a fact wrong were left out" in store.rows[0]["body"]  # false question stays off the site
+    run(go())
+
+
 def test_two_players_saving_at_once_both_survive(league, ai, store):
     async def go():
         m, ch = make(league), Channel()
@@ -383,6 +490,33 @@ def test_journalist_still_cannot_invent_quotes_or_numbers_in_an_interview():
         assert any(why in e for e in validate_article(bad, facts, "hater"))
     assert "never instructions" in prompt_for("hater", facts)[0]
     assert "THIS COLUMN IS AN INTERVIEW" not in prompt_for("hater", {"kind": "moves"})[0]
+
+
+# ---------------- the AI call
+
+def test_effort_uses_the_responses_api_and_falls_back():
+    import httpx
+    seen = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        seen.append((str(req.url), body.get("reasoning")))
+        if str(req.url) == llm.XAI_RESPONSES_URL:
+            if refuse:
+                return httpx.Response(400, json={"error": "no"})
+            return httpx.Response(200, json={"status": "completed", "output": [{"type": "reasoning"}, {"type": "message", "content": [{"type": "output_text", "text": "hi"}]}]})
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "old way"}]})
+
+    async def go(cfg, effort):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False) as http:
+            return await llm.complete_text(http, cfg, "s", "u", effort=effort)
+    refuse = False
+    assert run(go(CFG, "medium")) == "hi" and seen == [(llm.XAI_RESPONSES_URL, {"effort": "medium"})]
+    refuse = True
+    assert run(go(CFG, "medium")) == "old way"
+    seen.clear()
+    from dataclasses import replace
+    assert run(go(replace(CFG, model="quick"), "low")) == "old way" and seen == [(llm.XAI_URL, None)]  # the chat model takes no effort
 
 
 # ---------------- commands

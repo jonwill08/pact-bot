@@ -24,7 +24,7 @@ GAME = {"id": 401, "label": "Game 1", "date": "Dec 22", **{k: v for k, v in fina
 
 
 def writer(monkeypatch, *paragraphs):
-    async def complete(http, cfg, system, user, max_tokens=1800):
+    async def complete(http, cfg, system, user, max_tokens=1800, effort=None):
         return json.dumps({"headline": "x", "dek": "y", "paragraphs": [{"kind": "opinion", "text": t} for t in paragraphs]})
     monkeypatch.setattr(llm, "complete_text", complete)
 
@@ -142,6 +142,10 @@ def test_the_writer_gets_time_and_room_to_reason(monkeypatch):
     """Grok took longer than the old 45 seconds on the first live column, three times in a row."""
     seen = {}
 
+    async def refused(http, cfg, system, user, max_tokens, effort):
+        seen["effort"] = effort
+    monkeypatch.setattr(llm, "_complete_with_effort", refused)
+
     async def post(http, cfg, body):
         seen.update(timeout=http.timeout.read, max_tokens=body["max_tokens"])
         reply = {"paragraphs": [{"kind": "opinion", "text": "Ace was a passenger."}]}
@@ -150,7 +154,7 @@ def test_the_writer_gets_time_and_room_to_reason(monkeypatch):
     monkeypatch.setattr(llm, "post_with_retry", post)
     got = asyncio.run(editorial.narrate("hater", packet_for_game(GAME, "s4", 1), cfg=CFG, require_ai=True))
     assert "Ace was a passenger." in opinions(got)
-    assert seen["timeout"] >= 180 and seen["max_tokens"] >= 4000
+    assert seen["timeout"] >= 600 and seen["effort"] == "medium" and seen["max_tokens"] >= 4000
 
 
 def test_every_voice_is_told_what_the_filter_throws_away():

@@ -11,6 +11,7 @@ import json
 import logging
 import re
 from dataclasses import replace
+from datetime import timedelta
 
 import discord
 import httpx
@@ -30,6 +31,8 @@ MAX_ANSWER = 300
 MAX_TOPIC = 200
 KEEP = 100         # interviews kept in private state; a drafted column carries its own copy of the answers
 DEFAULT_DESK = "reporter"
+QUESTION_TIMEOUT = 90  # an admin is waiting in chat
+RESUME_DAYS = 3        # unwritten columns this recent are picked up again when the bot starts
 CONSENT = "Your answers may be quoted on the league site after an admin approves them."
 STORAGE_DOWN = "Private bot storage is unavailable, so answers couldn't be saved. Nothing was posted. Try again later."
 QUIET = discord.AllowedMentions.none()
@@ -70,6 +73,9 @@ def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tupl
                  + ("They are the captain, so hold them to account for how the team was built.\n" if facts["role"] == "captain" else "They are a player on the team, not the captain.\n"))
     else:
         focus = "- Make each one about this player: their numbers, awards, team, contract or last game. Nothing you could ask anybody.\n"
+    if desk == "hater":
+        focus += ("- Every jab has to be true, and one true jab beats three made-up ones. Find the real weak spot in FACTS and go at it.\n"
+                  "- Check how their last season finished first. Champions didn't fail: needle them about doing it twice, who carried them, or who is coming for them.\n")
     system = (
         f"{j['voice']}\n\n"
         "THE JOB\n"
@@ -81,6 +87,9 @@ def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tupl
         "- Ask things that can't be answered yes or no. Cover different ground each time and save the toughest for last.\n\n"
         "RULES (a question that breaks one is thrown away)\n"
         "- Every number and every claim must come from FACTS or TOPIC. Don't invent events, quotes, beef or feelings.\n"
+        "- Copy a number together with what it counts. Tokens are contract budget, never games. Don't add up, subtract or count streaks.\n"
+        "- FACTS has final scores only. Nothing about leads, comebacks, single plays or what position anyone plays. No deadlines.\n"
+        "- An older season was a different roster. Say contract terms and moves in plain words a player would use.\n"
         "- No quotation marks. Basketball and league business only, nothing about real lives. No profanity and no slurs.\n"
         f"- Never use these words: {', '.join(FORBIDDEN_HINTS + HATER_OFF_LIMITS)}."
     )
@@ -106,13 +115,17 @@ def parse_questions(text: str, facts: dict, topic: str, count: int) -> list[str]
 
 
 async def write_questions(cfg: llm.AIConfig, desk: str, facts: dict, count: int, topic: str = "") -> list[str]:
-    """The quick chat model writes them; the main model steps in if it can't. Empty when neither gave usable ones."""
+    """The quick chat model writes them and the main model steps in if it can't. Empty when neither gave usable ones.
+
+    The hater goes to the main model first: trash talk is where the quick one bent the facts to fit the joke."""
     system, user = question_prompt(desk, facts, count, topic)
+    order = (cfg.model, cfg.chat_model) if desk == "hater" else (cfg.chat_model, cfg.model)
     best: list[str] = []
-    async with httpx.AsyncClient(timeout=editorial.WRITER_TIMEOUT) as http:
-        for model in dict.fromkeys(m for m in (cfg.chat_model, cfg.model) if m):
+    async with httpx.AsyncClient(timeout=QUESTION_TIMEOUT) as http:
+        for model in dict.fromkeys(m for m in order if m):
             try:
-                got = parse_questions(await llm.complete_text(http, replace(cfg, model=model), system, user), facts, topic, count)
+                raw = await asyncio.wait_for(llm.complete_text(http, replace(cfg, model=model), system, user, effort="low"), QUESTION_TIMEOUT)
+                got = parse_questions(raw, facts, topic, count)
             except Exception:
                 log.exception("media questions failed (%s)", model)
                 continue
@@ -127,6 +140,8 @@ def post_text(s: dict) -> str:
     lines = [f"🎙️ **{j['name']}** of {j['column']} has questions for <@{s['player_id']}>", ""]
     lines += [f"{i}. {discord.utils.escape_markdown(q)}" for i, q in enumerate(s["questions"], 1)]
     lines.append("")
+    if s["status"] == "replaced":
+        return f"🎙️ {j['name']}'s questions for **{discord.utils.escape_markdown(s['player'])}** were replaced by a newer set."
     if s["status"] == "open":
         lines.append(f"Press **Answer** to reply. Skip any you don't like. {CONSENT}")
     else:
@@ -138,9 +153,10 @@ def post_text(s: dict) -> str:
 
 
 class AnswerForm(discord.ui.Modal):
-    def __init__(self, media: "Media", mid: int, session: dict):
+    def __init__(self, media: "Media", mid: int, session: dict, post):
         super().__init__(title=shorten(f"{journalist(session['desk'])['name']} wants to know", 45), timeout=3600)
         self.media, self.mid = media, mid
+        self.post = post  # Discord doesn't always say which message a form came from
         self.boxes = []
         for i, q in enumerate(session["questions"], 1):
             # Discord caps the label at 45 characters, so the box itself carries more of the question.
@@ -150,7 +166,7 @@ class AnswerForm(discord.ui.Modal):
             self.add_item(box)
 
     async def on_submit(self, inter: discord.Interaction) -> None:
-        await self.media.submit(inter, self.mid, [b.value for b in self.boxes])
+        await self.media.submit(inter, self.mid, [b.value for b in self.boxes], self.post)
 
 
 class AnswerView(discord.ui.View):
@@ -176,12 +192,14 @@ class WriteView(discord.ui.View):
 
 
 class Media:
-    def __init__(self, agent, league, is_admin):
+    def __init__(self, agent, league, is_admin, client=None):
         self.agent, self.league, self.is_admin = agent, league, is_admin
         self.sessions: dict[str, dict] = {}
         self.lock = asyncio.Lock()
         self.tasks: set = set()
         self.writing: set[int] = set()
+        self.client = client
+        self.resumed = False
 
     # ---------------- storage ----------------
     async def load(self) -> None:
@@ -189,8 +207,9 @@ class Media:
         data = await self.agent.get_state(PATH)
         self.sessions = dict(data.get("sessions") or {})
 
-    async def _update(self, mid: int, change) -> dict | None:
-        """Apply change(current session or None) -> new session or None (leave it alone), on freshly read state."""
+    async def _update(self, mid: int, change, retire=()) -> dict | None:
+        """retire: ids of unanswered sets to mark as replaced in the same save.
+        Apply change(current session or None) -> new session or None (leave it alone), on freshly read state."""
         async with self.lock:
             for _ in range(2):  # once more if another copy of the bot saved in between
                 await self.load()
@@ -198,6 +217,9 @@ class Media:
                 if new is None:
                     return None
                 rows = {**self.sessions, str(mid): new}
+                for old in retire:
+                    if rows.get(old, {}).get("status") == "open":
+                        rows[old] = {**rows[old], "status": "replaced"}
                 for old in sorted(rows, key=int)[:-KEEP]:
                     rows.pop(old)
                 if await self.agent.put_state(PATH, {"sessions": rows}, "PactBot media questions"):
@@ -243,20 +265,27 @@ class Media:
         if not questions:
             return "The AI writer didn't come back with usable questions. Nothing was posted, so you can try again."
         s = {"player": tag, "player_id": user.id, "desk": desk, "questions": questions, "answers": [], "facts": facts,
-             "status": "open", "by": by, "asked": discord.utils.utcnow().isoformat()}
+             "status": "open", "about": about, "channel_id": getattr(channel, "id", None), "by": by, "asked": discord.utils.utcnow().isoformat()}
         try:
             posted = await channel.send(post_text(s), view=AnswerView(self),
                                         allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=user.id)], everyone=False, roles=False))
         except discord.Forbidden:
             return "I don't have permission to post in that channel."
         try:
-            await self._update(posted.id, lambda _old: s)
+            older = [k for k, o in self.sessions.items() if o["status"] == "open" and o["player_id"] == user.id
+                     and o.get("about", o["facts"].get("about", "player")) == about]
+            await self._update(posted.id, lambda _old: s, retire=older)
         except StateError:
             try:
                 await posted.delete()
             except discord.HTTPException:
                 log.warning("couldn't take down media questions that weren't saved")
             return STORAGE_DOWN
+        for k in older:
+            # Sets saved before channels were kept were most likely asked right here.
+            old = {**self.sessions[k], "channel_id": self.sessions[k].get("channel_id") or getattr(channel, "id", None)}
+            if old["status"] == "replaced":
+                await self._refresh_post(await self._find_post(int(k), old), old)
         return ""
 
     async def ask_from_chat(self, msg: discord.Message, a: dict) -> str:
@@ -303,12 +332,14 @@ class Media:
             await inter.response.send_message("I don't have these questions on file anymore. Ask an admin for new ones.", ephemeral=True)
         elif inter.user.id != s["player_id"]:
             await inter.response.send_message(f"These questions are for <@{s['player_id']}>.", ephemeral=True, allowed_mentions=QUIET)
+        elif s["status"] == "replaced":
+            await inter.response.send_message("These were replaced by a newer set. Answer that one instead.", ephemeral=True)
         elif s["status"] != "open":
             await inter.response.send_message("You already answered these.", ephemeral=True)
         else:
-            await inter.response.send_modal(AnswerForm(self, inter.message.id, s))
+            await inter.response.send_modal(AnswerForm(self, inter.message.id, s, inter.message))
 
-    async def submit(self, inter: discord.Interaction, mid: int, values: list[str]) -> None:
+    async def submit(self, inter: discord.Interaction, mid: int, values: list[str], post=None) -> None:
         await inter.response.defer(ephemeral=True, thinking=True)
 
         def save(s: dict | None) -> dict | None:
@@ -329,15 +360,40 @@ class Media:
                                       ephemeral=True, allowed_mentions=QUIET)
             return
         if s is None:
-            await inter.followup.send("These were already answered.", ephemeral=True)
+            await inter.followup.send("These were already answered or replaced, so nothing was saved.", ephemeral=True)
             return
         await inter.followup.send("Saved. An admin reads the column before it goes on the site.", ephemeral=True)
-        await self._refresh_post(inter.message, s)
-        task = asyncio.create_task(self.write_column(inter.message, mid))
+        await self._refresh_post(post or inter.message, s)
+        self._start_column(post or inter.message, mid)
+
+    def _start_column(self, post, mid: int) -> None:
+        task = asyncio.create_task(self.write_column(post, mid))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
 
+    async def _find_post(self, mid: int, s: dict):
+        """The Discord post for a saved set, or None when it's gone or was saved before channels were kept."""
+        if not s.get("channel_id") or self.client is None:
+            return None
+        try:
+            ch = self.client.get_channel(s["channel_id"]) or await self.client.fetch_channel(s["channel_id"])
+            return await ch.fetch_message(mid)
+        except discord.HTTPException:
+            return None
+
+    async def resume(self) -> None:
+        """Pick up columns a restart or a failed draft left unwritten."""
+        if self.resumed:
+            return
+        self.resumed = True
+        since = (discord.utils.utcnow() - timedelta(days=RESUME_DAYS)).isoformat()
+        for mid, s in list(self.sessions.items()):
+            if s["status"] == "answered" and s.get("answered", "") > since:
+                self._start_column(await self._find_post(int(mid), s), int(mid))
+
     async def _refresh_post(self, message, s: dict) -> None:
+        if message is None:
+            return
         view = {"open": AnswerView, "answered": WriteView}.get(s["status"])
         try:
             await message.edit(content=post_text(s), view=view(self) if view else None, allowed_mentions=QUIET)
@@ -357,6 +413,9 @@ class Media:
             if s["status"] == "drafted":
                 await self._refresh_post(message, s)
                 return "That column is already written and waiting for approval."
+            self.league.maybe_refresh()
+            build = team_background if s["facts"].get("about") == "team" else player_background
+            s = {**s, "facts": build(self.league, s["player"]) or s["facts"]}
             facts = packet_for_interview(s, mid, self.league.recording)
             row = await editorial.generate_for_facts(s["desk"], facts, store=editorial.EditorialStore(), cfg=self.agent.ai, require_ai=True)
             done = await self._update(mid, lambda cur: {**(cur or s), "status": "drafted", "slug": row["slug"]})
@@ -380,7 +439,7 @@ class Media:
 
 
 def setup(tree: app_commands.CommandTree, client: discord.Client, guild: discord.Object, asker, league) -> Media:
-    media = Media(asker.agent, league, asker.ok)
+    media = Media(asker.agent, league, asker.ok, client)
     asker.agent.media = media
     client.add_view(AnswerView(media))
     client.add_view(WriteView(media))
