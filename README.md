@@ -481,8 +481,9 @@ have Dax ask JohnnyNoHands about his contract". The journalist's questions go up
    Only players and captains in the league data can be tagged, one at a time, never a role, @everyone or @here.
    The bot must know their gamertag (tell it who they are first if it doesn't).
 3. Answers are saved in private state as `media.json`. No migration is needed.
-4. The journalist writes a newspaper article around the player's quotes, headline included. Code checks every quote, number
-   and claim, sends the draft back once with what's wrong, then cuts bad paragraphs or saves nothing
+4. The journalist writes a newspaper article around the player's quotes, headline included, from short notes about the
+   people who came up (`interview_notes`). Code checks every quote, number and claim, and flags writing that reads like a
+   stat sheet. It sends the draft back up to twice, then cuts wrong paragraphs or saves nothing
    (`narrate_interview` in `editorial.py`). It lands in the same review queue as every other column. An admin publishes it on the site's Pact Network desk or with
    `/editorial-publish`. If drafting fails, the answers stay saved and an admin can press **Write the column**. The bot also
    retries unwritten columns from the last three days when it starts, and rewrites unpublished ones in place when

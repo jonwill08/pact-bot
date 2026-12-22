@@ -32,7 +32,7 @@ MAX_TOPIC = 200
 KEEP = 100         # interviews kept in private state; a drafted column carries its own copy of the answers
 DEFAULT_DESK = "reporter"
 QUESTION_TIMEOUT = 90  # an admin is waiting in chat
-ARTICLE_STYLE = 2      # bump it to have recent unpublished interview columns written again
+ARTICLE_STYLE = 3      # bump it to have recent unpublished interview columns written again
 RESUME_DAYS = 3        # unwritten columns this recent are picked up again when the bot starts
 CONSENT = "Your answers may be quoted on the league site after an admin approves them."
 STORAGE_DOWN = "Private bot storage is unavailable, so answers couldn't be saved. Nothing was posted. Try again later."
@@ -429,7 +429,7 @@ class Media:
             self.league.maybe_refresh()
             build = team_background if s["facts"].get("about") == "team" else player_background
             s = {**s, "facts": build(self.league, s["player"]) or s["facts"]}
-            facts = packet_for_interview(s, mid, self.league.recording)
+            facts = packet_for_interview(s, mid, self.league.recording, self.league)
             store = editorial.EditorialStore()
             if rewrite:
                 row = await editorial.rewrite_draft(s["slug"], s["desk"], facts, store, cfg=self.agent.ai)

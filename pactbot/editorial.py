@@ -15,6 +15,7 @@ from psycopg.types.json import Jsonb
 
 from . import journalists, llm
 from .editorial_facts import (
+    LEDGER,
     article_problems,
     flatten_allowed,
     interview_quote,
@@ -22,7 +23,9 @@ from .editorial_facts import (
     packet_for_moves,
     prompt_for,
     season4_offseason_packets,
+    style_problems,
     validate_article,
+    without_quotes,
 )
 from .journalists import desks_for_event, journalist
 from .postgres_state import PostgresState
@@ -312,21 +315,24 @@ def fallback_article(desk: str, facts: dict) -> dict:
 # Interviews carry far more facts than the offseason angles and ran past 180 seconds at the default (high) effort.
 WRITER_TIMEOUT = 600
 WRITER_EFFORT = "medium"
+INTERVIEW_EFFORT = "low"   # short notes, and code catches the mistakes; medium spent over five minutes on one draft
 NO_COMMENTARY = "The AI writer didn't return usable commentary. Nothing was saved, so you can try again."
 
 
-BAD_ARTICLE = "The AI writer's article got quotes or facts wrong twice. Nothing was saved, so you can try again."
+BAD_ARTICLE = "The AI writer's article kept getting quotes or facts wrong. Nothing was saved, so you can try again."
 
 
 async def narrate_interview(desk: str, facts: dict, http: httpx.AsyncClient | None, cfg: llm.AIConfig) -> dict:
-    """The journalist writes the whole article. Code checks every quote, number and claim, and sends it back once with what's wrong."""
+    """The journalist writes the whole article. Code checks every quote, number and claim, and sends it back up to twice.
+
+    wrong: untrue or unquotable, so that part can't run. stiff: true but reads like a stat sheet, so it's only worth another try."""
     system, user = prompt_for(desk, facts)
     ask, best = user, None
     async with contextlib.AsyncExitStack() as stack:
         client = http or await stack.enter_async_context(httpx.AsyncClient(timeout=WRITER_TIMEOUT))
-        for _ in range(2):
+        for _ in range(3):
             try:
-                draft = parse_model_json(await llm.complete_text(client, cfg, system, ask, effort=WRITER_EFFORT))
+                draft = parse_model_json(await llm.complete_text(client, cfg, system, ask, effort=INTERVIEW_EFFORT))
             except Exception:
                 log.exception("interview article failed")
                 break
@@ -341,17 +347,25 @@ async def narrate_interview(desk: str, facts: dict, http: httpx.AsyncClient | No
                 if not 0 < len(parts[k]) <= most:
                     wrong[k] = ["missing or too long"]
             quotes = sum(v.count('"') // 2 for k, v in parts.items() if isinstance(k, int) and k not in wrong)
-            if best is None or len(wrong) < len(best[1]):
-                best = parts, wrong, quotes
-            if not wrong and quotes >= min(2, len(facts["interview"])):
+            stiff = {k: style_problems(v, facts, 1 if isinstance(k, str) else 3) for k, v in parts.items()}
+            for k in [k for k, v in parts.items() if LEDGER.search(without_quotes(v, facts))][1:]:
+                stiff[k] = [*stiff[k], "the budget and roster size already came up, once is enough"]
+            stiff = {k: v for k, v in stiff.items() if v}
+            short_of_quotes = quotes < min(2, len(facts["interview"]))
+            score = (len(wrong) + short_of_quotes, len(stiff))
+            if best is None or score < best[0]:
+                best = score, parts, wrong, quotes
+            if score == (0, 0):
                 break
-            log.info("interview article sent back: %s", wrong or "too few quotes")
-            notes = [f"- {k if isinstance(k, str) else f'paragraph {k}'}: {'; '.join(v)}" for k, v in wrong.items()] or ["- Use at least two of the player's quotes."]
+            log.info("interview article sent back: %s", {**stiff, **wrong} or "too few quotes")
+            notes = [f"- {k if isinstance(k, str) else f'paragraph {k}'}: {'; '.join([*wrong.get(k, []), *stiff.get(k, [])])}" for k in parts if k in wrong or k in stiff]
+            if short_of_quotes:
+                notes.append("- Use at least two of the player's quotes.")
             ask = (user + "\n\nYOUR LAST DRAFT\n" + json.dumps({"headline": parts["headline"], "dek": parts["dek"], "paragraphs": [v for k, v in parts.items() if isinstance(k, int)]}, ensure_ascii=False)
                    + "\n\nFIX THESE AND RETURN THE WHOLE ARTICLE AGAIN\n" + "\n".join(notes))
     if best is None:
         raise ValueError(NO_COMMENTARY)
-    parts, wrong, quotes = best
+    _, parts, wrong, quotes = best
     good = [v for k, v in parts.items() if isinstance(k, int) and k not in wrong]
     # Losing a paragraph is fine. Losing the lead or most of the story isn't.
     if 1 in wrong or len(good) < 3 or quotes < min(2, len(facts["interview"])):
@@ -600,11 +614,11 @@ async def generate_for_facts(desk: str, facts: dict, store: EditorialStore | Non
 
 async def rewrite_draft(slug: str, desk: str, facts: dict, store: EditorialStore, cfg=None) -> dict | None:
     """Write a column again over its unpublished draft. None when an admin already published or retracted it."""
-    async with _GENERATION_LOCK:
-        if await store.status_of(slug) not in ("draft", "review"):
-            return None
-        row = article_row(desk, facts, await narrate(desk, facts, cfg=cfg, require_ai=True))
-        return {**row, "slug": slug} if await store.replace_draft(slug, row) else None
+    # No generation lock: it adds no draft to count, so several can be rewritten side by side.
+    if await store.status_of(slug) not in ("draft", "review"):
+        return None
+    row = article_row(desk, facts, await narrate(desk, facts, cfg=cfg, require_ai=True))
+    return {**row, "slug": slug} if await store.replace_draft(slug, row) else None
 
 
 async def maybe_after_event(kind: str, payload: dict, league_raw: dict | None = None) -> list[dict]:
