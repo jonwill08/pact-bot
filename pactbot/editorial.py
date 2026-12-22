@@ -261,6 +261,8 @@ def fallback_article(desk: str, facts: dict) -> dict:
         paras.append({"kind": "fact", "text": sample})
     elif facts.get("kind") == "interview":
         headline = f"{facts['player']} takes questions from {j['name']}."
+        if (facts.get("background") or {}).get("about") == "team":
+            headline = f"{facts['player']} talks {facts['background']['team']} with {j['name']}."
         dek = f"{j['name']} asked. {facts['player']} answered in the league Discord."
         paras = []
         for qa in facts["interview"]:

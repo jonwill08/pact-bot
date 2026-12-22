@@ -467,10 +467,12 @@ the Season 4 sample drafts, then set `EDITORIAL_AUTO_GENERATE=0` and
 
 ## Player media questions
 
-An admin runs `/media-questions player:` (optional `topic`, `desk`, `count`) or tags the bot, like "@PACT 2K League
+An admin runs `/media-questions player:` (optional `topic`, `about`, `desk`, `count`) or tags the bot, like "@PACT 2K League
 have Dax ask JohnnyNoHands about his contract". The journalist's questions go up in that channel and ping the player.
 
 1. The quick chat model writes up to five questions from that player's own stats, awards, contract and last game.
+   With `about: team` ("ask SonSonder about his team, not himself") they come from the team's results, roster, contracts,
+   recent moves and last games instead, and the player's own stats stay out of it.
    Questions with a number that isn't in the league data are dropped.
 2. Only the named player can use the **Answer** button. They don't need to be an admin, and they can skip questions.
    Only players and captains in the league data can be tagged, one at a time, never a role, @everyone or @here.
