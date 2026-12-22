@@ -151,3 +151,15 @@ def test_the_writer_gets_time_and_room_to_reason(monkeypatch):
     got = asyncio.run(editorial.narrate("hater", packet_for_game(GAME, "s4", 1), cfg=CFG, require_ai=True))
     assert "Ace was a passenger." in opinions(got)
     assert seen["timeout"] >= 180 and seen["max_tokens"] >= 4000
+
+
+def test_every_voice_is_told_what_the_filter_throws_away():
+    """A rule the writer isn't told about silently costs the column its paragraphs."""
+    from pactbot.editorial_facts import FORBIDDEN_HINTS, HATER_OFF_LIMITS, prompt_for
+    from pactbot.journalists import JOURNALISTS
+    for j in JOURNALISTS:
+        system, user = prompt_for(j["desk"], packet_for_game(GAME, "s4", 1))
+        assert j["name"] in system and "FACTS" in user
+        assert "No digits" in system and "No quotation marks" in system
+        assert all(w in system for w in FORBIDDEN_HINTS)
+        assert (", ".join(HATER_OFF_LIMITS) in system) == (j["desk"] == "hater")

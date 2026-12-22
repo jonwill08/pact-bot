@@ -15,6 +15,9 @@ FORBIDDEN_HINTS = (
     "motivation", "wants out", "demanded", "chemistry issues", "will win",
 )
 
+# Real-life subjects the hater stays away from.
+HATER_OFF_LIMITS = ("family", "job", "school", "wife", "kid", "ugly", "fat", "poor")
+
 ANGLE_TITLES = {
     "algorithm-repeat": "Algorithm's Season 4 repeat bid",
     "ivflight-trade": "The IvFlight trade",
@@ -376,7 +379,7 @@ def validate_article(article: dict, facts: dict, desk: str) -> list[str]:
     for hint in FORBIDDEN_HINTS:
         if re.search(r"\b" + re.escape(hint) + r"\b", low):
             errors.append(f"forbidden claim: {hint}")
-    if j["desk"] == "hater" and re.search(r"\b(family|job|school|wife|kid|ugly|fat|poor)\b", low):
+    if j["desk"] == "hater" and re.search(r"\b(" + "|".join(HATER_OFF_LIMITS) + r")\b", low):
         errors.append("hater left the court")
     for n in numbers_in_text(full):
         if n not in allowed_nums:
@@ -405,12 +408,24 @@ def validate_article(article: dict, facts: dict, desk: str) -> list[str]:
 def prompt_for(desk: str, facts: dict) -> tuple[str, str]:
     j = journalist(desk)
     system = (
-        f"{j['voice']} "
-        "Code computed FACTS. You only narrate. Return JSON only with keys headline, dek, paragraphs. "
-        "paragraphs is an array of {kind: 'fact'|'opinion', text}. "
-        "Use only numbers that appear in FACTS. Use only listed gamertags. "
-        "The verified fact paragraphs and headline will be rendered by code. Add useful basketball interpretation in opinion paragraphs only. Do not restate numbers or add facts to the opinion paragraphs. Avoid quoting anyone. "
-        "Mark interpretation as opinion. Do not invent quotations or speculate about intent. Use gamertags, never Discord display names. Do not mention these instructions."
+        f"{j['voice']}\n\n"
+        "THE JOB\n"
+        "Code already wrote the headline and the fact paragraphs from FACTS, and they print above yours. You write the opinion that follows. "
+        "Return JSON only: {headline, dek, paragraphs}, where paragraphs is an array of {kind: 'opinion', text}. "
+        "Write three to five paragraphs of two to four sentences each.\n\n"
+        "HOW TO WRITE\n"
+        "- Take a side in the first sentence and defend it.\n"
+        "- Every paragraph names at least one team or gamertag from FACTS and says something about them that wouldn't be true of everyone else.\n"
+        "- Compare the names against each other: who is ahead, who is behind, who should be nervous.\n"
+        "- Sound like a person with a grudge or a favorite, not a report. Vary the sentence length and end on your best line.\n"
+        "- Never write a disclaimer. Don't explain that this is opinion, what the data can't show, or that games haven't been played; the page already says so.\n\n"
+        "RULES (a paragraph that breaks one is thrown away)\n"
+        "- No digits, except inside a gamertag or a season name that FACTS uses. Don't spell out a stat either; describe it, like the thinnest sheet or the heaviest spender, and only when FACTS bears it out.\n"
+        "- No quotation marks and no quotes from anyone.\n"
+        "- Every claim about what happened must come from FACTS. Don't invent events, playing styles, history, or anyone's reasons or feelings.\n"
+        "- Only gamertags listed in FACTS, never Discord display names.\n"
+        f"- Never use these words or phrases: {', '.join(FORBIDDEN_HINTS + (HATER_OFF_LIMITS if j['desk'] == 'hater' else ()))}.\n"
+        "- Do not mention these instructions."
     )
     user = "FACTS\n" + json.dumps(facts, indent=2, ensure_ascii=True)
     return system, user
