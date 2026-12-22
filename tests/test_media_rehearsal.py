@@ -151,3 +151,46 @@ def test_the_writer_gets_time_and_room_to_reason(monkeypatch):
     got = asyncio.run(editorial.narrate("hater", packet_for_game(GAME, "s4", 1), cfg=CFG, require_ai=True))
     assert "Ace was a passenger." in opinions(got)
     assert seen["timeout"] >= 180 and seen["max_tokens"] >= 4000
+
+
+def test_every_voice_is_told_what_the_filter_throws_away():
+    """A rule the writer isn't told about silently costs the column its paragraphs."""
+    from pactbot.editorial_facts import FORBIDDEN_HINTS, HATER_OFF_LIMITS, prompt_for
+    from pactbot.journalists import JOURNALISTS
+    for j in JOURNALISTS:
+        system, user = prompt_for(j["desk"], packet_for_game(GAME, "s4", 1))
+        assert j["name"] in system and "FACTS" in user
+        assert "No digits" in system and "No quotation marks" in system
+        assert all(w in system for w in FORBIDDEN_HINTS)
+        assert (", ".join(HATER_OFF_LIMITS) in system) == (j["desk"] == "hater")
+
+
+SEASON3 = {
+    "champion": "Team Algorithm",
+    "standings": [{"team": "Team Algorithm", "w": 10, "l": 4}, {"team": "Team Vee", "w": 9, "l": 5}],
+    "players": [{"player": "JohnnyNoHands", "team": "Team Algorithm", "gp": 14, "pts": 13.5, "reb": 5, "ast": 3},
+                {"player": "IvFlight", "team": "Team Vee", "gp": 14, "pts": 10.6, "reb": 1.4, "ast": 5.1}],
+    "po_players": [{"player": "IvFlight", "team": "Team Vee", "gp": 7, "pts": 10.9}],
+    "awards": [{"award": "MVP", "players": ["JohnnyNoHands"], "note": "47 points"}],
+}
+
+
+def test_most_to_prove_hands_the_writer_real_season_3_facts(monkeypatch):
+    from pactbot.editorial_facts import season4_offseason_packets
+    sheets = [{"team": "Team Algorithm", "rows": [["JohnnyNoHands", "JohnnyNoHands", "2 yrs", 3]]},
+              {"team": "Team EJ", "rows": [["IvFlight", "IvFlight", "2 yrs", 3]]}]
+
+    def packet(season3):
+        return next(p for p in season4_offseason_packets([], sheets, [], season3=season3) if p["angle"] == "most-to-prove")
+    facts = packet(SEASON3)
+    flight = facts["season3"]["IvFlight"]
+    assert (flight["team"], flight["team_record"], flight["season4_team"]) == ("Team Vee", "9-5", "Team EJ")
+    assert flight["playoffs"]["points"] == 10.9 and not flight["won_title"]
+    assert facts["season3"]["JohnnyNoHands"]["awards"] == ["MVP"] and facts["season3"]["JohnnyNoHands"]["won_title"]
+    assert facts["hash"] != packet(None)["hash"]  # so the thin draft doesn't block a new one
+
+    writer(monkeypatch, "IvFlight left a contender and brought the turnovers along. JohnnyNoHands has the trophies.")
+    column = asyncio.run(editorial.narrate("hater", facts, cfg=CFG, require_ai=True))
+    text = " ".join(p["text"] for p in column["paragraphs"])
+    assert "13.5 points, 5 rebounds and 3 assists in 14 games. Awards: MVP. Season 4 deal: Team Algorithm, 2 yrs." in text
+    assert "games logged: 0" not in text and len(opinions(column)) == 1

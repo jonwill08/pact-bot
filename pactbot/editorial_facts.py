@@ -15,6 +15,9 @@ FORBIDDEN_HINTS = (
     "motivation", "wants out", "demanded", "chemistry issues", "will win",
 )
 
+# Real-life subjects the hater stays away from.
+HATER_OFF_LIMITS = ("family", "job", "school", "wife", "kid", "ugly", "fat", "poor")
+
 ANGLE_TITLES = {
     "algorithm-repeat": "Algorithm's Season 4 repeat bid",
     "ivflight-trade": "The IvFlight trade",
@@ -175,8 +178,35 @@ def _s3_champion(league: dict) -> dict:
     return {"standings": standings, "games": games, "awards": s3.get("awards") or []}
 
 
-def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_agents: list, awards: list[dict] | None = None, *, captains: dict | None = None, revision: int | None = None) -> list[dict]:
+def season3_lines(season3: dict | None) -> dict[str, dict]:
+    """What each player did in Season 3, by gamertag: averages, playoffs, awards and the team's record."""
+    s = season3 or {}
+    keep = {"gp": "games", "w": "wins", "pts": "points", "reb": "rebounds", "ast": "assists", "stl": "steals", "blk": "blocks",
+            "to": "turnovers", "fg": "fg_pct", "tp": "three_pct", "grd": "grade"}
+
+    def line(row: dict) -> dict:
+        return {name: row[k] for k, name in keep.items() if row.get(k) is not None}
+    records = {t["team"]: f"{t['w']}-{t['l']}" for t in s.get("standings") or []}
+    playoffs = {p["player"]: line(p) for p in s.get("po_players") or []}
+    out = {}
+    for p in s.get("players") or []:
+        name = p["player"]
+        out[name] = {"team": p.get("team"), "team_record": records.get(p.get("team")),
+                     "won_title": bool(s.get("champion")) and p.get("team") == s.get("champion"),
+                     "regular_season": line(p), "playoffs": playoffs.get(name) or "did not play",
+                     "awards": [a["award"] for a in s.get("awards") or [] if name in (a.get("players") or [])]}
+    return out
+
+
+def season3_sentence(row: dict) -> str:
+    r = row["regular_season"]
+    text = f"Season 3 with {row['team']}: {r.get('points')} points, {r.get('rebounds')} rebounds and {r.get('assists')} assists in {r.get('games')} games."
+    return text + (f" Awards: {', '.join(row['awards'])}." if row["awards"] else "")
+
+
+def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_agents: list, *, captains: dict | None = None, revision: int | None = None, season3: dict | None = None) -> list[dict]:
     """Verified Season 4 offseason angles. No games are invented."""
+    past = season3_lines(season3)
     teams = _token_rows(contracts4, captains)
     fa = []
     for row in free_agents or []:
@@ -205,6 +235,10 @@ def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_ag
             "unknown": extra.pop("unknown", ["Unposted terms and unlogged Season 4 games are not known."]),
             **extra,
         }
+        if past:
+            now = {p["gamertag"]: p["team"] for p in signed_with_tags}
+            body["season3"] = {n: {**past[n], "season4_team": now.get(n, "not on a posted sheet")}
+                               for n in dict.fromkeys(body.get("related_players") or []) if n in past}
         body["hash"] = fact_hash({k: body[k] for k in body if k not in ("hash", "league_revision")})
         packets.append(body)
         return body
@@ -261,17 +295,21 @@ def season4_offseason_packets(moves: list[dict], contracts4: list[dict], free_ag
     for entry in signed_with_tags:
         name = entry["gamertag"]
         if name in watch:
-            prove.append({
-                "gamertag": name,
-                "facts": f"{name}: {entry['team']} lists {entry['terms']}.",
-                "sample": "Season 4 games logged: 0.",
-            })
+            if name in past:
+                prove.append({"gamertag": name, "facts": f"{name}: {season3_sentence(past[name])} Season 4 deal: {entry['team']}, {entry['terms']}."})
+            else:
+                prove.append({
+                    "gamertag": name,
+                    "facts": f"{name}: {entry['team']} lists {entry['terms']}.",
+                    "sample": "Season 4 games logged: 0.",
+                })
     wrap("most-to-prove", "transaction", ["angle:most-to-prove"], {
         "players": prove,
         "related_players": [p["gamertag"] for p in prove],
         "related_teams": sorted({p["team"] for p in signed_with_tags if p["gamertag"] in watch}),
         "unknown": ["Motivations, injuries, and predicted production are not known."],
-    }, "Opinion angle. Supporting facts are posted contracts and Season 3 awards. Season 4 has 0 games.")
+    }, "From Season 3 box scores, awards and the posted Season 4 contracts. Season 4 has 0 games." if past else
+        "Opinion angle. Supporting facts are posted contracts and Season 3 awards. Season 4 has 0 games.")
     return packets
 
 
@@ -376,7 +414,7 @@ def validate_article(article: dict, facts: dict, desk: str) -> list[str]:
     for hint in FORBIDDEN_HINTS:
         if re.search(r"\b" + re.escape(hint) + r"\b", low):
             errors.append(f"forbidden claim: {hint}")
-    if j["desk"] == "hater" and re.search(r"\b(family|job|school|wife|kid|ugly|fat|poor)\b", low):
+    if j["desk"] == "hater" and re.search(r"\b(" + "|".join(HATER_OFF_LIMITS) + r")\b", low):
         errors.append("hater left the court")
     for n in numbers_in_text(full):
         if n not in allowed_nums:
@@ -405,12 +443,26 @@ def validate_article(article: dict, facts: dict, desk: str) -> list[str]:
 def prompt_for(desk: str, facts: dict) -> tuple[str, str]:
     j = journalist(desk)
     system = (
-        f"{j['voice']} "
-        "Code computed FACTS. You only narrate. Return JSON only with keys headline, dek, paragraphs. "
-        "paragraphs is an array of {kind: 'fact'|'opinion', text}. "
-        "Use only numbers that appear in FACTS. Use only listed gamertags. "
-        "The verified fact paragraphs and headline will be rendered by code. Add useful basketball interpretation in opinion paragraphs only. Do not restate numbers or add facts to the opinion paragraphs. Avoid quoting anyone. "
-        "Mark interpretation as opinion. Do not invent quotations or speculate about intent. Use gamertags, never Discord display names. Do not mention these instructions."
+        f"{j['voice']}\n\n"
+        "THE JOB\n"
+        "Code already wrote the headline and the fact paragraphs from FACTS, and they print above yours. You write the opinion that follows. "
+        "Return JSON only: {headline, dek, paragraphs}, where paragraphs is an array of {kind: 'opinion', text}. "
+        "Write three to five paragraphs of two to four sentences each.\n\n"
+        "HOW TO WRITE\n"
+        "- Take a side in the first sentence and defend it.\n"
+        "- Every paragraph names at least one team or gamertag from FACTS and says something about them that wouldn't be true of everyone else.\n"
+        "- Compare the names against each other: who is ahead, who is behind, who should be nervous.\n"
+        "- Sound like a person with a grudge or a favorite, not a report. Vary the sentence length and end on your best line.\n"
+        "- When FACTS has season3 lines, build the case on what those players did then and where they are now.\n"
+        "- Never write a disclaimer. Don't explain that this is opinion, what isn't known, or that games haven't been played; the page already says so. "
+        "Never mention FACTS, a file, a list or your sources, and never talk about what you can or can't say.\n\n"
+        "RULES (a paragraph that breaks one is thrown away)\n"
+        "- No digits, except inside a gamertag or a season name that FACTS uses. Don't spell out a stat either; describe it, like the thinnest sheet or the heaviest spender, and only when FACTS bears it out.\n"
+        "- No quotation marks and no quotes from anyone.\n"
+        "- Every claim about what happened must come from FACTS. Don't invent events, playing styles, history, or anyone's reasons or feelings.\n"
+        "- Only gamertags listed in FACTS, never Discord display names.\n"
+        f"- Never use these words or phrases: {', '.join(FORBIDDEN_HINTS + (HATER_OFF_LIMITS if j['desk'] == 'hater' else ()))}.\n"
+        "- Do not mention these instructions."
     )
     user = "FACTS\n" + json.dumps(facts, indent=2, ensure_ascii=True)
     return system, user

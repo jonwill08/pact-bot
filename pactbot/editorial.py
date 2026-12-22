@@ -70,7 +70,7 @@ async def current_offseason_facts(angle: str) -> dict:
         raise ValueError("Published Season 4 sheet is unavailable")
     moves = [dict(tx, id=row["public_id"]) for tx, row in zip(sheet["TX"], ids)]
     packets = season4_offseason_packets(moves, sheet["CONTRACTS4"], sheet["FREE_AGENTS"],
-                                        captains=sheet["CAPT3"], revision=revision["revision"])
+                                        captains=sheet["CAPT3"], revision=revision["revision"], season3=s3)
     facts = next((p for p in packets if p["angle"] == angle), None)
     if not facts:
         raise ValueError("No verified facts for that angle")
@@ -253,8 +253,9 @@ def fallback_article(desk: str, facts: dict) -> dict:
     elif facts.get("angle") == "most-to-prove":
         names = [p["gamertag"] for p in facts.get("players") or []]
         headline = "The Season 4 names with the most to prove."
-        dek = "Opinion from posted contracts and Season 3 awards. Season 4 has 0 games."
-        paras = [{"kind": "fact", "text": p["facts"] + " " + p["sample"]} for p in facts.get("players") or []]
+        dek = ("What they did in Season 3, and the deals they carry into Season 4." if facts.get("season3")
+               else "Opinion from posted contracts and Season 3 awards. Season 4 has 0 games.")
+        paras = [{"kind": "fact", "text": f"{p['facts']} {p.get('sample') or ''}".strip()} for p in facts.get("players") or []]
         paras.append({"kind": "opinion", "text": "Those are the ledger items. What they mean on the floor is still unplayed: " + ", ".join(names) + "."})
         paras.append({"kind": "fact", "text": sample})
     elif facts.get("kind") == "game":
@@ -284,7 +285,7 @@ def fallback_article(desk: str, facts: dict) -> dict:
         if facts.get("angle") == "ivflight-trade":
             headline = "The IvFlight trade is on the books."
         elif facts.get("angle") == "most-to-prove":
-            headline = "Season 4 has zero games. These names still have something to answer."
+            headline = "These names have the most to answer for in Season 4."
         elif facts.get("angle") == "algorithm-repeat":
             headline = "Algorithm has the banner. Season 4 has not tipped."
     if j["desk"] == "reporter" and facts.get("angle") == "algorithm-repeat":
