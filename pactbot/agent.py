@@ -291,11 +291,11 @@ class Agent:
              "closest": {"type": "integer", "description": "Return this many closest, even past the usual gap (50 points, 15 otherwise, 1-2 for a single game)."}}}},
         {"name": "weekly_digest", "description": "The weekly league digest for the last 7 days (Player of the Week, game of the week, standings with movement, game score leaders, records set, records within reach). Returns ready-to-post Discord text: when asked to post or show the digest, reply with exactly that text and nothing else.",
          "input_schema": {"type": "object", "properties": {}}},
-        {"name": "media_questions", "description": "Admin only. Hold a press conference: a Pact Network journalist writes questions for one player and the bot posts them here with an Answer button for that player. Their answers become a column an admin approves. Use whenever an admin asks for media, press conference or interview questions for a player.",
+        {"name": "media_questions", "description": "Admin only. Hold a press conference: a Pact Network journalist writes questions for one player, an admin approves them with the Review button, then the bot posts them here with an Answer button for that player. It can take a few minutes. Their answers become a column an admin approves. Use whenever an admin asks for media, press conference or interview questions for a player.",
          "input_schema": {"type": "object", "properties": {
              "player": {"type": "string", "description": "The player's Discord name, @mention or gamertag"},
              "about": {"type": "string", "enum": ["player", "team"], "description": "team = ask a captain or player about their whole team (roster, moves, record, outlook) instead of themselves. Use it whenever the admin says to ask about the team. Default player."},
-             "topic": {"type": "string", "description": "What to ask about, in the admin's words, if they said"},
+             "topic": {"type": "string", "description": "Any subject the admin gave, in their own words, e.g. 'the roster going into season 4'. Leave it out only when they named none."},
              "desk": {"type": "string", "enum": ["reporter", "hater", "insider", "analyst", "historian"], "description": "Who asks: reporter = Tess Harlan (default), hater = Dax Bramble, insider = Reed Callaway, analyst = Sable Quinton, historian = Ione March"},
              "count": {"type": "integer", "description": "How many questions, 1 to 5. Default 5."}}, "required": ["player"]}},
         {"name": "sign_player", "description": "Admin only. Propose a signing for the site's contracts and transaction log (league_moves.json). Posts a proposal an admin approves with ✅. Use gamertags.",
@@ -1525,8 +1525,8 @@ class Agent:
                             else:
                                 out = await self.media.ask_from_chat(msg, inp)
                                 if not out:
-                                    turn.proposed += 1  # the posted questions are the whole reply
-                                    out = "The questions are posted. Do not repeat them."
+                                    turn.proposed += 1  # the note asking for a review is the whole reply
+                                    out = "The questions are waiting for an admin to press Review. Say nothing more."
                         elif u["name"] in self.MOVE_TOOLS:
                             from .transactions import propose_moves
                             mv = {"kind": self.MOVE_TOOLS[u["name"]], **inp}

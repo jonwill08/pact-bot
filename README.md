@@ -468,15 +468,18 @@ the Season 4 sample drafts, then set `EDITORIAL_AUTO_GENERATE=0` and
 ## Player media questions
 
 An admin runs `/media-questions player:` (optional `topic`, `about`, `desk`, `count`) or tags the bot, like "@PACT 2K League
-have Dax ask JohnnyNoHands about his contract". The journalist's questions go up in that channel and ping the player.
+have Dax ask JohnnyNoHands about his contract". Nobody is pinged until an admin approves the questions.
 
-1. The quick chat model (the main model, at low effort, for Dax) writes up to five questions from that player's own stats, awards, contract and last game.
-   With `about: team` ("ask SonSonder about his team, not himself") they come from the team's results, roster, contracts,
-   recent moves and last games instead, and the player's own stats stay out of it.
-   Questions with a number that isn't in the league data, a wrong token count, play-by-play, or a champion called a
-   failure are dropped (`claim_problem` in `editorial_facts.py`). A new set replaces that player's unanswered one.
-   Most questions are about how they'll play: `on_court` counts shots, and compares a player's scoring with a teammate
-   in and out when both sides have at least 5 games and the gap is 3 points or more. At most one is about contracts.
+1. `storylines.py` works out what matters most about the player or, with `about: team`, their team: how last season ended,
+   who is new or gone, the stars, who scores differently with a teammate, the rival, and one line of contract business.
+   The writer gets only those, in plain words. It never sees single-game scores.
+   The main model writes about twice as many questions as needed. Code drops any with a number that isn't in the league
+   data, a false claim, half of a stat, or a champion asked about a loss in the Final they won (`question_problem` in
+   `editorial_facts.py`). Then the main model reads the rest again as the editor and keeps the best, with one more round
+   if too few are good. At most one is about contracts. This takes a few minutes.
+   A note goes up in the channel with a **Review** button that only admins can use. It shows the questions privately, with
+   buttons to post them, leave some out, have new ones written, or throw them away. Posting pings the player and
+   replaces that player's unanswered set.
 2. Only the named player can use the **Answer** button. They don't need to be an admin, and they can skip questions.
    Only players and captains in the league data can be tagged, one at a time, never a role, @everyone or @here.
    The bot must know their gamertag (tell it who they are first if it doesn't).

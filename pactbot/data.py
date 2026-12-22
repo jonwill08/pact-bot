@@ -67,6 +67,9 @@ class League:
 
     def _overlay(self) -> None:
         if self.sheet:
+            # The database keeps years and options but not when a deal was signed. The site's posted sheet does.
+            self.raw.setdefault("contracts_s4_posted", self.raw.get("contracts_s4") or [])
+            self.raw.setdefault("transactions_posted", self.raw.get("transactions") or [])
             self.raw.update(contracts_s4=self.sheet["CONTRACTS4"], transactions=self.sheet["TX"],
                             free_agents=self.sheet["FREE_AGENTS"])
         self._fill_rosters()
