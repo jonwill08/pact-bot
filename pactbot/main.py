@@ -154,6 +154,7 @@ async def run() -> None:
         if media is not None:
             try:
                 await media.load()  # so the Answer button opens its form without waiting on the database
+                await media.resume()
             except StateError:
                 log.warning("media questions not loaded yet; they load on first use")
 

@@ -14,6 +14,7 @@ from psycopg.types.json import Jsonb
 
 from . import journalists, llm
 from .editorial_facts import (
+    claim_problem,
     flatten_allowed,
     interview_quote,
     packet_for_game,
@@ -304,8 +305,10 @@ def fallback_article(desk: str, facts: dict) -> dict:
     return {"headline": headline[:160], "dek": dek[:400], "paragraphs": paras}
 
 
-# Grok reasons before it writes and that can't be turned off, so a column can take well over a minute.
-WRITER_TIMEOUT = 180
+# Grok reasons before it writes and that can't be turned off, so a column can take several minutes.
+# Interviews carry far more facts than the offseason angles and ran past 180 seconds at the default (high) effort.
+WRITER_TIMEOUT = 600
+WRITER_EFFORT = "medium"
 NO_COMMENTARY = "The AI writer didn't return usable commentary. Nothing was saved, so you can try again."
 
 
@@ -320,7 +323,7 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
         client = http
         try:
             client = client or httpx.AsyncClient(timeout=WRITER_TIMEOUT)
-            raw = await llm.complete_text(client, cfg, system, user)
+            raw = await llm.complete_text(client, cfg, system, user, effort=WRITER_EFFORT)
             draft = parse_model_json(raw)
         except Exception:
             log.exception("editorial complete failed")
@@ -347,6 +350,7 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
         # Check each paragraph alone, so one bad line doesn't cost the whole column.
         opinions = [{"kind": "opinion", "text": p["text"]} for p in draft["paragraphs"]
                     if p["kind"] == "opinion" and safe_opinion(p["text"])
+                    and not (facts.get("kind") == "interview" and claim_problem(p["text"], facts["background"]))
                     and not validate_article({**verified, "paragraphs": verified["paragraphs"] + [p]}, facts, desk)][:5]
         # The stock opinion lines only stand in for a missing writer.
         kept = [p for p in verified["paragraphs"] if p["kind"] == "fact"] if opinions else verified["paragraphs"]
