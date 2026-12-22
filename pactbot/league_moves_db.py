@@ -15,6 +15,7 @@ import os
 from urllib.parse import urlparse
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -62,8 +63,12 @@ def production_league_writes_opened(env: dict | None = None) -> bool:
 def require_local_league_database(url: str) -> None:
     if not url:
         raise LeagueMoveError("league database URL is required")
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
+    try:
+        host = (urlparse(url).hostname or "").lower()
+        conninfo_to_dict(url)
+    except (ValueError, psycopg.ProgrammingError):
+        # Both errors quote the bad part of the address, which can be the password. Keep it out of the logs.
+        raise LeagueMoveError("the league database address is malformed; check the password in it") from None
     if host in LOCAL_HOSTS:
         return
     # Accidental production writes stay refused until the owner opens this path.

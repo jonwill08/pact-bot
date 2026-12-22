@@ -4,6 +4,7 @@ import copy
 from types import SimpleNamespace
 
 import psycopg
+import pytest
 
 from pactbot import league_moves_db as DB
 from pactbot.agent import Agent, Turn
@@ -110,3 +111,13 @@ def test_a_move_leaves_other_contracts_alone_and_updates_the_bots_answers(monkey
         assert "FreeOne" in [r[1] for r in demo["rows"]]
         assert "FreeOne" not in [r[1] for r in league.raw["free_agents"]]
         assert "FreeOne" in str(asyncio.run(DB.load_sheet(db.uri))["CONTRACTS4"])
+
+
+@pytest.mark.parametrize("password", ["[ab% synthetic-secret]", "ab% synthetic-secret%5D", "[synthetic-secret]"])
+def test_a_malformed_database_address_never_logs_the_password(monkeypatch, caplog, password):
+    monkeypatch.setenv("PACT_DATABASE_MOVES", "1")
+    monkeypatch.setenv("PACT_LEAGUE_DATABASE_URL", f"postgresql://postgres:{password}@127.0.0.1:5432/postgres")
+    ag, _ = L.make_agent("")
+    asyncio.run(DB.refresh_agent_sheet(ag))
+    assert "address is malformed" in caplog.text
+    assert "synthetic-secret" not in caplog.text
