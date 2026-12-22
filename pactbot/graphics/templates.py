@@ -1,289 +1,317 @@
-"""League broadcast cards using the current site's navy, blue and gold identity."""
+"""Social posts in the featured team's colors: finals, titles, moves and rankings."""
 from __future__ import annotations
 
 import re
 
 from . import brand as B
-from .canvas import Frame, load_mark
+from .canvas import Post, mix
 from .payloads import alt_text
 
-SIZES = B.SIZES
+SOFT = (214, 220, 230)
 
 
-def _base(size, kicker, title, sub, payload):
-    f = Frame(size)
-    y = f.header(kicker, title, sub)
-    f.footer(_footer(payload))
-    return f, y
+def _kicker(p, *extra):
+    return "  /  ".join(str(x) for x in (p.get("season_label"), *extra) if x)
 
 
-def _footer(p):
-    logged = p.get("games_logged")
-    data = "Recorded league data" if logged is None else f"{logged} logged game{'s' if logged != 1 else ''}"
-    return f"PACT NETWORK     /     {p.get('season_label') or ''}     /     {data}"
+def _stats(line: str) -> list[tuple[str, str]]:
+    """'18 PTS  ·  11 REB' -> [('18', 'PTS'), ('11', 'REB')]"""
+    return re.findall(r"(\d+) ([A-Z]+)", line or "")
 
 
-def _card(f, x, y, w, h, fill=B.WHITE):
-    f.rounded((x, y, x+w, y+h), B.LINE, 13)
-    f.rounded((x+1, y+1, x+w-1, y+h-1), fill, 12)
-
-
-def _right(f, s, right, y, width, size, *, fill=B.INK, bold=True):
-    s = str(s)
-    while size > 16 and f.measure(s, size, bold)[0] > width:
-        size -= 1
-    w = min(width, f.measure(s, size, bold)[0])
-    f.fit(s, right-w, y, width, size, bold=bold, fill=fill)
-
-
-def _paragraph(f, s, x, y, w, end, size, fill=B.MUTED):
-    step = int(size*1.42)
-    count = max(0, (end-y)//step)
-    if count:
-        for line in f.wrap(str(s), w, size, max_lines=count):
-            f.fit(line, x, y, w, size, bold=False, fill=fill)
-            y += step
-    return y
-
-
-def render_game(p, size="poster"):
+def render_game(p) -> Post:
     sides = p.get("sides") or []
     if len(sides) < 2:
         raise ValueError("Need two teams")
-    a,b = sides[:2]
+    a, b = sides[:2]
+    win, lose = (a, b) if a["pts"] >= b["pts"] else (b, a)
+    tie = a["pts"] == b["pts"]
     champ = p.get("kind") == "championship"
-    title = p.get("label") or "Final"
-    if champ:
-        title = f"{B.short_team(max(sides,key=lambda s:s['pts'])['team'])} wins the title"
-    kicker = "Championship" if champ else ("Playoffs · Final" if p.get("playoff") or p.get("kind")=="series" else "Final score")
-    f,y = _base(size,kicker,title," · ".join(filter(None,[p.get("season_label"),p.get("date")])),p)
-    c,m = f.compact,f.margin
-    gap = 16 if c else 20
-    w = (f.w-2*m-gap)//2
-    h = 164 if c else 318
-    for i,s in enumerate((a,b)):
-        x = m+i*(w+gap)
-        won = s["pts"] > sides[1-i]["pts"]
-        _card(f,x,y,w,h)
-        f.draw.rectangle((x+14,y+13,x+19,y+h-13),fill=B.GOLD if won else B.LINE)
-        mark = 54 if c else 97
-        f.paste_mark(load_mark(s["team"],(mark,mark)),(x+32,y+15 if c else y+30))
-        f.fit(B.short_team(s["team"]),x+mark+46,y+23 if c else y+43,w-mark-65,29 if c else 37)
-        f.fit(str(s["pts"]),x+32,y+65 if c else y+137,w-64,72 if c else 132)
-        if won:
-            _right(f,"WINNER",x+w-20,y+h-(34 if c else 49),w//2,16 if c else 23,fill=B.GREEN)
-    y += h+gap
-    if p.get("series"):
-        s=p["series"]
-        f.fit(f"{B.short_team(s.get('a') or a['team'])} {s.get('wa',0)}–{s.get('wb',0)} {B.short_team(s.get('b') or b['team'])} · {s.get('round') or 'Playoff series'}",m,y,f.w-2*m,20 if c else 28,fill=B.MUTED)
-        y+=35 if c else 50
-    potg=p.get("potg") or {}
-    if potg.get("name"):
-        h=108 if c else 206
-        f.rounded((m,y,f.w-m,y+h),B.NAVY,13)
-        f.text("PLAYER OF THE GAME",m+22,y+12 if c else y+22,15 if c else 23,bold=True,fill=B.GOLD)
-        f.fit(potg["name"],m+22,y+35 if c else y+61,f.w-2*m-(230 if c else 285),32 if c else 46,fill=B.WHITE)
-        _right(f,f"{potg.get('gs','–')} GS",f.w-m-22,y+35 if c else y+61,180 if c else 230,30 if c else 43,fill=B.BLUE)
-        f.fit(potg.get("line") or "",m+22,y+77 if c else y+137,f.w-2*m-44,19 if c else 30,bold=False,fill=B.WHITE)
-        y+=h+16
-    if not c:
-        standouts=[s for s in p.get("standouts",[]) if s.get("name")!=potg.get("name")]
-        if standouts:
-            f.text("STANDOUT PERFORMANCES",m,y,23,bold=True)
-            y+=40
-            for s in standouts[:3]:
-                _card(f,m,y,f.w-2*m,74)
-                f.fit(s["name"],m+18,y+12,(f.w-2*m)//2-28,25)
-                _right(f,s.get("line",""),f.w-m-18,y+18,(f.w-2*m)//2-30,23,fill=B.MUTED)
-                y+=84
-    _paragraph(f,p.get("recap") or "",m,y,f.w-2*m,f.content_end,16 if c else 24)
+    t = B.theme(win["team"])
+    f = Post(t)
+    m, w = f.margin, f.w
+    f.masthead(_kicker(p, p.get("label") if p.get("label") != "Final" else "", p.get("date")))
+    f.logo(win["team"], w / 2, 372, 540)
+
+    name = B.short_team(win["team"]).upper()
+    head = "FINAL" if tie else (f"{name} WINS IT ALL" if champ else f"{name} WINS")
+    f.text(head, w / 2, 798, 190, face="display", max_w=w - 2 * m, anchor="ms")
+
+    # Score: winner in team color, loser quiet beside it.
+    y0, y1 = 838, 1010
+    f.panel((m, y0, 620, y1), t.main, 255, slant=26)
+    f.text(name, m + 36, y1 - 60, 66, face="display", max_w=270)
+    f.text(win["pts"], 600, y1 - 24, 178, face="display", anchor="rs")
+    f.panel((640, y0, w - m - 26, y1), B.WHITE, 24, slant=26)
+    f.text(B.short_team(lose["team"]).upper(), 670, y1 - 60, 54, face="display", fill=SOFT, max_w=150)
+    f.text(lose["pts"], w - m - 26, y1 - 32, 128, face="display", fill=SOFT, anchor="rs")
+
+    star = p.get("potg") or {}
+    y = 1064
+    series = p.get("series")
+    if series:
+        f.text(f"{B.short_team(series.get('a') or a['team'])} {series.get('wa', 0)}–{series.get('wb', 0)} "
+               f"{B.short_team(series.get('b') or b['team'])}".upper() + "  SERIES", w / 2, y, 36, fill=t.accent, anchor="ms")
+        y += 34
+    if star.get("name"):
+        f.text("PLAYER OF THE GAME", m, y + 26, 32, fill=t.accent)
+        f.text(star["name"], m, y + 118, 100, face="display", max_w=w - 2 * m)
+        x = m
+        for value, label in _stats(star.get("line"))[:4]:
+            f.text(value, x, y + 212, 84, face="display")
+            x += f.width(value, 84, "display") + 12
+            f.text(label, x, y + 212, 38, fill=t.accent)
+            x += f.width(label, 38) + 44
     return f
 
 
-def render_transaction(p,size="poster"):
-    team=p.get("team") or "League"
-    kind=str(p.get("tx_kind") or "Transaction").upper()
-    others=[t for t in p.get("teams",[]) if t and t!=team]
-    partner=others[0] if kind=="TRADE" and len(others)==1 else None
-    f,y=_base(size,"Confirmed transaction",kind," · ".join(filter(None,[p.get("season_label"),p.get("date")])),p)
-    c,m=f.compact,f.margin
-    h=155 if c else 345
-    _card(f,m,y,f.w-2*m,h)
-    mark=100 if c else 220
-    if partner:  # both teams, so the names don't read as one team's
-        pair=66 if c else 150
-        for i,t in enumerate((team,partner)):
-            f.paste_mark(load_mark(t,(pair,pair)),(m+20+(mark-pair)//2,y+(h-2*pair)//3+i*(pair+(h-2*pair)//3)))
+def trade_sides(p) -> list[tuple[str, list[str]]] | None:
+    """[(team, players it gets)] for a two-team trade, or None unless every player is placed."""
+    teams = [t for t in p.get("teams") or [] if t]
+    who = p.get("who") or []
+    if len(teams) != 2 or not who:
+        return None
+    got: dict[str, list[str]] = {t: [] for t in teams}
+    team_of = {B.short_team(t).lower(): t for t in teams}
+    note = p.get("note") or ""
+
+    def named(text):
+        return [n for n in who if re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text, re.I)]
+
+    if p.get("pieces"):
+        for piece in p["pieces"]:
+            to = team_of.get(B.short_team(str(piece.get("to") or "")).lower())
+            if to and piece.get("player") in who:
+                got[to].append(piece["player"])
+    elif m := re.search(r"([\w ]+?) sends (.+?) to (?:Team )?(\w+) for (.+?)(?:\.\s|\.?$)", note, re.I):
+        src, dst = (team_of.get(B.short_team(x.strip()).lower()) for x in (m[1], m[3]))
+        if src and dst and src != dst:
+            got[dst], got[src] = named(m[2]), named(m[4])
+    placed = [n for names in got.values() for n in names]
+    return list(got.items()) if sorted(placed) == sorted(who) else None
+
+
+def render_trade(p) -> Post:
+    one, two = p["teams"][:2]
+    f = Post(B.theme(one), B.theme(two))
+    m, w = f.margin, f.w
+    f.masthead(_kicker(p, p.get("date")))
+    f.logo(one, 285, 345, 400)
+    f.logo(two, w - 285, 345, 400)
+    f.text("TRADE", w / 2, 800, 300, face="display", anchor="ms")
+    sides = trade_sides(p)
+    if sides:
+        col = (w - 2 * m - 40) / 2
+        for i, (team, names) in enumerate(sides):
+            t = B.theme(team)
+            x = m + i * (col + 40)
+            f.panel((x, 850, x + col, 856), t.accent)
+            f.text(f"{B.short_team(team).upper()} GETS", x, 912, 42, fill=t.accent, max_w=col)
+            step = min(92, 360 // max(1, len(names)))
+            size = min([int(step * .86)] + [f.fit_size(n, col, 78, "display") for n in names])
+            for k, n in enumerate(names):
+                f.text(n, x, 912 + step * (k + 1), size, face="display", max_w=col)
     else:
-        f.paste_mark(load_mark(team,(mark,mark)),(m+20,y+(h-mark)//2))
-    x=m+mark+42
-    width=f.w-m-x-24
-    label=f"{B.short_team(team)} and {B.short_team(partner)}" if partner else B.short_team(team)
-    f.fit(label,x,y+18 if c else y+42,width,22 if c else 34,fill=B.MUTED)
-    names=", ".join(p.get("who") or []) or "Confirmed move"
-    y0=y+52 if c else y+110
-    y0=_paragraph(f,names,x,y0,width,y+h-12,32 if c else 47,fill=B.INK)
-    if p.get("deal"):
-        f.fit(p["deal"],x,y0,width,19 if c else 27,fill=B.MUTED)
-    y+=h+24
-    note=p.get("note") or ""
-    if note:
-        f.text("RECORDED DETAILS",m,y,16 if c else 24,bold=True)
-        y+=30 if c else 44
-        y=_paragraph(f,note,m,y,f.w-2*m,f.content_end-(30 if c else 44),22 if c else 32,fill=B.INK)
-    if others and not partner:
-        f.fit("Also involved: "+", ".join(B.short_team(t) for t in others),m,y+6,f.w-2*m,17 if c else 26,bold=False,fill=B.MUTED)
+        f.panel((m, 850, w - m, 856), f.theme.accent)
+        y = 930
+        for line in f.wrap(p.get("note") or ", ".join(p.get("who") or []), w - 2 * m, 54, lines=6):
+            f.text(line, m, y, 54, face="text")
+            y += 64
     return f
 
 
-def _stock(f,y,p):
-    c,m=f.compact,f.margin
-    gap=16 if c else 22
-    w=(f.w-2*m-gap)//2
-    rh=59 if c else 140
-    for i,(key,label,color,tint) in enumerate((("up","STOCK UP",B.GREEN,B.GREEN_BG),("down","STOCK DOWN",B.RED,B.RED_BG))):
-        x=m+i*(w+gap)
-        f.rounded((x,y,x+w,y+(35 if c else 61)),tint,10)
-        f.text(label,x+14,y+(7 if c else 16),18 if c else 27,bold=True,fill=color)
-        pos=y+(42 if c else 73)
-        for item in (p.get(key) or [])[:6]:
-            if isinstance(item,str):
-                name,_,note=item.partition(":")
-                item={"name":name,"note":note}
-            name=item.get("name") or item.get("team") or ""
-            note=item.get("note") or ""
-            delta=item.get("delta")
-            _card(f,x,pos,w,rh-5)
-            f.fit(name,x+13,pos+5 if c else pos+12,w-(116 if c else 135),20 if c else 27)
-            if isinstance(delta,(int,float)):
-                _right(f,f"{delta:+.1f}",x+w-13,pos+4 if c else pos+11,104,22 if c else 34,fill=color)
-            pair=re.search(r"(-?\d+(?:\.\d+)?)\s*→\s*(-?\d+(?:\.\d+)?)",note)
-            if pair:
-                metric = ("Point margin" if item.get("kind") == "team" else "Game Score"
-                          if item.get("kind") == "player" or "Game Score" in note else "Change")
-                f.fit(f"{metric}: {pair[1]} → {pair[2]}",x+13,pos+29 if c else pos+58,w-26,16 if c else 25,bold=False,fill=B.MUTED)
-            else:
-                f.fit(note,x+13,pos+29 if c else pos+58,w-26,15 if c else 23,bold=False,fill=B.MUTED)
-            if not c:
-                f.fit(item.get("sample") or "",x+13,pos+99,w-26,19,bold=False,fill=B.MUTED)
-            pos+=rh
-        if not p.get(key):
-            f.fit("No qualifying trends",x+13,pos+10,w-26,18 if c else 24,bold=False,fill=B.MUTED)
-    if c:
-        f.fit("Recent 3 logged games vs. prior 3",m,f.content_end-19,f.w-2*m,15,bold=False,fill=B.MUTED)
+VERBS = {"signed": "SIGNED", "re-signed": "RE-SIGNED", "extension": "EXTENDED", "released": "RELEASED",
+         "waived": "WAIVED", "cut": "CUT", "option": "OPTION"}
 
 
-def _fraud(f,y,p):
-    c,m=f.compact,f.margin
-    items=(p.get("rows") or p.get("items") or [])[:6]
-    if not items:
-        _paragraph(f,p.get("reason") or "Waiting for more logged games.",m,y,f.w-2*m,f.content_end,20)
-        return
-    cols=2 if len(items)>3 else 1
-    gap=12 if c else 18
-    w=(f.w-2*m-(cols-1)*gap)//cols
-    n=(len(items)+cols-1)//cols
-    h=min(128 if c else 284,(f.content_end-y-(n-1)*gap-25)//n)
-    for i,item in enumerate(items):
-        x=m+(i%cols)*(w+gap)
-        pos=y+(i//cols)*(h+gap)
-        if isinstance(item,str):
-            name,sep,note=item.partition(":")
-            if not sep: name,note="Logged analysis",item
-        else:
-            name=item.get("name") or item.get("team") or "Logged analysis"
-            note=item.get("note") or ""
-        _card(f,x,pos,w,h)
-        avg=re.search(r"averages ([\d.]+) points on (.*?) across (\d+) games",note)
-        record=re.search(r"their teams are (\d+[–-]\d+)",note)
-        ts=re.search(r"True shooting ([\d.]+) percent",note)
-        f.fit(name.strip(),x+16,pos+8 if c else pos+19,w-32,24 if c else 38)
-        if avg and record and ts:
-            f.fit(f"{avg[2]} · {avg[3]} GP",x+16,pos+39 if c else pos+76,w-32,16 if c else 24,bold=False,fill=B.MUTED)
-            cw=(w-32)//3
-            for j,(v,label) in enumerate(((avg[1],"PPG"),(record[1],"W–L WHEN PLAYING"),(ts[1]+"%","TRUE SHOOTING"))):
-                xx=x+16+j*cw
-                f.fit(v,xx,pos+65 if c else pos+130,cw-8,27 if c else 56)
-                f.fit(label,xx,pos+97 if c else pos+208,cw-8,13 if c else 19,bold=True,fill=B.MUTED,min_size=11)
-        else:
-            _paragraph(f,note,x+16,pos+(39 if c else 77),w-32,pos+h-6,16 if c else 25)
-    f.fit("Editorial analysis · Not an official player rating",m,f.content_end-19 if c else f.content_end-30,f.w-2*m,15 if c else 22,bold=False,fill=B.MUTED)
+def render_transaction(p) -> Post:
+    kind = str(p.get("tx_kind") or "Transaction")
+    if kind.lower() == "trade" and len([t for t in p.get("teams") or [] if t]) == 2:
+        return render_trade(p)
+    team = p.get("team") or "League"
+    t = B.theme(team)
+    f = Post(t)
+    m, w = f.margin, f.w
+    f.masthead(_kicker(p, p.get("date")))
+    f.logo(team, w / 2, 440, 620)
+    verb = VERBS.get(kind.lower(), kind.upper())
+    size = f.fit_size(verb, 520, 104, "display")
+    f.panel((m, 798, m + f.width(verb, size, "display") + 70, 922), t.main, slant=22)
+    f.text(verb, m + 36, 860, size, face="display", anchor="lm")
+    names = p.get("who") or [B.short_team(team)]
+    step = min(190, 260 // len(names[:3]))
+    y = 922
+    for n in names[:3]:
+        y += step
+        f.text(n, m, y - 14, min(196, int(step * .98)), face="display", max_w=w - 2 * m)
+    # The full note, never a reworded deal.
+    y += 72
+    for line in f.wrap(p.get("note") or "", w - 2 * m, 44, lines=3 if len(names) == 1 else 2):
+        f.text(line, m, y, 44, face="text", fill=SOFT)
+        y += 54
+    return f
 
 
-def render_ladder(p,size="poster"):
-    kind=p.get("kind")
-    title=p.get("title") or {"power":"Power Rankings","mvp":"MVP Ladder","dpoy":"DPOY Ladder","stock":"Stock Up / Stock Down","fraud":"Fraud Watch","milestones":"Milestones","awards":"Official Awards · Highlights"}.get(kind,"Pact Network")
-    kicker="Official results" if kind=="awards" else "Calculated analysis · Unofficial"
-    f,y=_base(size,kicker,title,f"{p.get('season_label')} · {p.get('games_logged',0)} logged games",p)
-    if kind=="stock":
-        _stock(f,y,p)
-        return f
-    if kind=="fraud":
-        _fraud(f,y,p)
-        return f
-    c,m=f.compact,f.margin
-    rows=p.get("rows") or []
+TITLES = {"power": "Power Rankings", "mvp": "MVP Ladder", "dpoy": "DPOY Ladder", "stock": "Stock Watch",
+          "fraud": "Fraud Watch", "awards": "Season Awards"}
+
+
+def _board(p, team) -> Post:
+    """Shared ranking layout: the leader's logo behind a big title."""
+    f = Post(B.theme(team))
+    f.logo(team if B.logo_path(team) else None, f.w - 240, 288, 330)
+    f.masthead(_kicker(p, f"{p.get('games_logged', 0)} games"))
+    words = (TITLES.get(p.get("kind")) or p.get("title") or "Pact Network").upper().split()
+    size = min(f.fit_size(x, 540, 170, "display") for x in words)
+    for i, word in enumerate(words[:2]):
+        f.text(word, f.margin, 250 + i * int(size * .88), size, face="display")
+    return f
+
+
+def _source(f, text):
+    f.text(text, f.margin, f.h - 44, 28, face="text", fill=mix(f.theme.base, SOFT, .75), max_w=f.w - 2 * f.margin)
+
+
+def _team_in(text: str) -> str | None:
+    m = re.search(r"\bTeam [A-Z]\w+", text or "")
+    return m[0] if m else None
+
+
+def render_ladder(p) -> Post:
+    rows = (p.get("rows") or [])[:8]
+    award = p.get("kind") == "awards"
+    f = _board(p, None if award or not rows else rows[0].get("team"))
+    m, w, t = f.margin, f.w, f.theme
     if not rows:
-        _paragraph(f,p.get("reason") or "Waiting on logged games.",m,y,f.w-2*m,f.content_end,20)
+        f.text(p.get("reason") or "Waiting on logged games.", m, 600, 44, face="text", max_w=w - 2 * m)
         return f
-    max_rows=8 if c else 10
-    shown=rows[:max_rows]
-    w=f.w-2*m
-    header=28 if c else 45
-    award=kind=="awards"
-    value_label={"power":"W–L","mvp":"LADDER SCORE","dpoy":"LADDER SCORE","awards":"AWARD"}.get(kind,"")
-    f.text("PLAYER / TEAM" if not award else "RECIPIENT",m+(65 if not award else 15),y,15 if c else 22,bold=True,fill=B.MUTED)
-    f.text(value_label,m+int(w*.63),y,15 if c else 22,bold=True,fill=B.MUTED)
-    y+=header
-    end=f.content_end-(24 if len(rows)>max_rows else 0)
-    h=min(64 if c else 117,(end-y)//len(shown))
-    for i,row in enumerate(shown):
-        team=row.get("team") or ""
-        name=row.get("name") or B.short_team(team)
-        value=row.get("record") or row.get("value") or row.get("line") or ""
-        _card(f,m,y,w,h-4,B.WHITE)
-        if not award:
-            if i==0:
-                f.rounded((m+5,y+4,m+49,y+h-8),B.NAVY,7)
-            f.fit(str(row.get("rank") or i+1),m+16,y+(h-(22 if c else 36))//2-4,32,21 if c else 32,fill=B.WHITE if i==0 else B.MUTED)
-        x=m+(65 if not award else 15)
-        yy=y+(h-(24 if c else 33))//2-3
-        if team and row.get("name") and not award:
-            if c:
-                f.fit(name,x,yy,m+int(w*.44)-x,22)
-                f.fit(B.short_team(team),m+int(w*.45),yy,m+int(w*.62)-(m+int(w*.45)),17,bold=False,fill=B.MUTED)
-            else:
-                f.fit(name,x,y+max(4,(h-63)//2),m+int(w*.61)-x,31)
-                f.fit(B.short_team(team),x,y+max(4,(h-63)//2)+37,m+int(w*.61)-x,22,bold=False,fill=B.MUTED)
+    y, end, gap = 490, f.h - 92, 12
+    # The leader gets a taller row.
+    lead = 0 if award else 60
+    h = min(140, (end - y - lead - gap * (len(rows) - 1)) // len(rows))
+    for i, row in enumerate(rows):
+        team = row.get("team") or ""
+        name = row.get("name") or B.short_team(team).upper()
+        value = str(row.get("record") or row.get("value") or row.get("line") or "")
+        big = i == 0 and not award
+        rh = h + (lead if big else 0)
+        mid = y + rh / 2
+        f.panel((m, y, w - m - 16, y + rh), t.main if big else B.WHITE, 255 if big else 22, slant=16)
+        x = m + 34
+        if award:
+            f.text(name, x, mid, int(h * .56), face="display", max_w=400, anchor="lm")
+            f.text(value, w - m - 40, mid, int(h * .42), fill=t.accent, max_w=440, anchor="rm")
         else:
-            f.fit(name,x,yy,m+int(w*.61)-x,22 if c else 31)
-        f.fit(str(value),m+int(w*.63),yy,w*(.35 if award else .25),20 if c else 29,bold=not award)
-        move=row.get("move")
-        if isinstance(move,int) and move:
-            _right(f,f"{move:+d}",f.w-m-15,yy,70,21 if c else 28,fill=B.GREEN if move>0 else B.RED)
-        y+=h
-    if len(rows)>max_rows:
-        f.fit(f"Highlights · {len(shown)} of {len(rows)} entries",m,y+3,w,15 if c else 20,bold=False,fill=B.MUTED)
+            f.text(row.get("rank") or i + 1, x + 22, mid, int(rh * .66), face="display", fill=B.WHITE if big else t.accent, anchor="mm")
+            x += 76
+            if B.logo_path(team) and not big:
+                f.logo(team, x + 34, mid, int(h * .62))
+            x += 0 if big else 96
+            sub = B.short_team(team).upper() if row.get("name") and team else ""
+            f.text(name, x, mid - (rh * .12 if sub else 0), int(rh * (.5 if sub else .62)), face="display", max_w=w - m - 250 - x, anchor="lm")
+            if sub:
+                f.text(sub, x, mid + rh * .28, int(rh * .2) + 6, fill=SOFT, anchor="lm")
+            f.text(value, w - m - 40, mid, int(rh * .56), face="display", fill=B.WHITE if big else t.accent, anchor="rm")
+            move = row.get("move")
+            if isinstance(move, int) and move:
+                f.text(f"{move:+d}", w - m - 210, mid, 36, fill=B.GREEN if move > 0 else B.RED, anchor="rm")
+        y += rh + gap
+    total = len(p.get("rows") or [])
+    more = f"{len(rows)} of {total} awards. " if award and total > len(rows) else ""
+    _source(f, more + ("Official results" if award else "Calculated from logged games. Unofficial."))
     return f
 
 
-def render(payload: dict, size: str = "poster") -> Frame:
-    frame=_render(payload,size)
-    frame.trim()
-    return frame
+def _stock_item(item) -> dict:
+    if isinstance(item, str):
+        name, _, note = item.partition(":")
+        item = {"name": name, "note": note}
+    pair = re.search(r"(-?\d+(?:\.\d+)?)\s*→\s*(-?\d+(?:\.\d+)?)", item.get("note") or "")
+    delta = item.get("delta")
+    if not isinstance(delta, (int, float)) and pair:
+        delta = float(pair[2]) - float(pair[1])
+    team = item.get("kind") == "team" or str(item.get("name")).startswith("Team ")
+    return {"name": item.get("name") or item.get("team") or "", "delta": delta,
+            "sub": f"{'Point margin' if team else 'Game Score'} {pair[1]} to {pair[2]}" if pair else (item.get("note") or "").strip()}
 
 
-def _render(payload: dict, size: str) -> Frame:
-    kind=payload.get("kind") or "game"
-    if kind in ("game","series","championship"):
-        return render_game(payload,size)
-    if kind=="transaction":
-        return render_transaction(payload,size)
-    return render_ladder(payload,size)
+def render_stock(p) -> Post:
+    up, down = ([_stock_item(x) for x in (p.get(k) or [])[:5]] for k in ("up", "down"))
+    f = _board(p, next((x["name"] for x in up if B.logo_path(x["name"])), None))
+    m, w = f.margin, f.w
+    col = (w - 2 * m - 28) / 2
+    for i, (label, items, color) in enumerate((("RISING", up, B.GREEN), ("FALLING", down, B.RED))):
+        x = m + i * (col + 28)
+        f.panel((x, 490, x + col, 496), color)
+        f.text(label, x, 556, 56, face="display", fill=color)
+        y = 582
+        for item in items:
+            f.panel((x, y, x + col, y + 128), B.WHITE, 22)
+            f.text(item["name"].removeprefix("Team "), x + 20, y + 62, 54, face="display", max_w=col - 176)
+            if item["delta"] is not None:
+                f.text(f"{item['delta']:+.1f}", x + col - 18, y + 62, 54, face="display", fill=color, anchor="rs")
+            f.text(item["sub"], x + 20, y + 106, 30, face="text", fill=SOFT, max_w=col - 40)
+            y += 138
+        if not items:
+            f.text("No qualifying trends", x, y + 50, 36, face="text", fill=SOFT)
+    _source(f, "Last 3 logged games against the 3 before. Unofficial.")
+    return f
 
 
-def render_png(payload: dict, size: str = "poster") -> bytes:
-    return render(payload,size).png_bytes()
+def render_fraud(p) -> Post:
+    items = []
+    for item in (p.get("rows") or p.get("items") or [])[:4]:
+        if isinstance(item, str):
+            name, sep, note = item.partition(":")
+            items.append((name.strip(), note.strip()) if sep else ("Logged analysis", item))
+        else:
+            items.append((item.get("name") or item.get("team") or "Logged analysis", item.get("note") or ""))
+    f = _board(p, _team_in(items[0][0] + " " + items[0][1]) if items else None)
+    m, w, t = f.margin, f.w, f.theme
+    if not items:
+        y = 600
+        for line in f.wrap(p.get("reason") or "Waiting for more logged games.", w - 2 * m, 48, lines=6):
+            f.text(line, m, y, 48, face="text")
+            y += 58
+        return f
+    y, gap = 490, 18
+    h = min(262, (f.h - 92 - y - gap * (len(items) - 1)) // len(items))
+    for name, note in items:
+        team = _team_in(note)
+        f.panel((m, y, w - m, y + h), B.WHITE, 22)
+        f.panel((m, y, m + 10, y + h), B.theme(team).accent)
+        f.text(name, m + 40, y + h * .36, int(h * .34), face="display", max_w=560)
+        if team:
+            f.text(B.short_team(team).upper(), w - m - 30, y + h * .34, int(h * .19), fill=SOFT, anchor="rs")
+        avg = re.search(r"averages ([\d.]+) points", note)
+        rec = re.search(r"their teams are (\d+[–-]\d+)", note)
+        ts = re.search(r"True shooting ([\d.]+) percent", note)
+        if avg and rec and ts:
+            for j, (v, label) in enumerate(((avg[1], "PPG"), (rec[1], "RECORD"), (ts[1] + "%", "TRUE SHOOTING"))):
+                x = m + 40 + (0, 230, 480)[j]
+                f.text(v, x, y + h * .84, int(h * .36), face="display", fill=t.accent)
+                f.text(label, x + f.width(v, int(h * .36), "display") + 12, y + h * .84, int(h * .13), fill=SOFT)
+        else:
+            yy = y + h * .56
+            for line in f.wrap(note, w - 2 * m - 80, 32, lines=max(1, int(h * .5 // 40))):
+                f.text(line, m + 40, yy, 32, face="text", fill=SOFT)
+                yy += 40
+        y += h + gap
+    _source(f, "Editorial, from logged games. Not an official rating.")
+    return f
+
+
+def render(payload: dict) -> Post:
+    kind = payload.get("kind") or "game"
+    if kind in ("game", "series", "championship"):
+        return render_game(payload)
+    if kind == "transaction":
+        return render_transaction(payload)
+    return {"stock": render_stock, "fraud": render_fraud}.get(kind, render_ladder)(payload)
+
+
+def render_png(payload: dict) -> bytes:
+    return render(payload).png_bytes()
 
 
 def describe(payload: dict) -> str:

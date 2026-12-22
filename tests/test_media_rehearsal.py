@@ -9,8 +9,7 @@ from PIL import Image
 
 from pactbot import editorial, llm
 from pactbot.editorial_facts import packet_for_game, packet_for_moves
-from pactbot.graphics.payloads import tx_payload
-from pactbot.graphics.templates import render, render_png
+from pactbot.graphics.templates import render_png, trade_sides
 from tests import test_league_moves as L
 from tests import test_transactions as T
 from tests.test_approvals import game, make, propose, react
@@ -31,13 +30,6 @@ def writer(monkeypatch, *paragraphs):
 
 def opinions(article):
     return [p["text"] for p in article["paragraphs"] if p["kind"] == "opinion"]
-
-
-def test_posters_close_the_empty_space_and_keep_the_footer():
-    frame = render(tx_payload({"type": "Re-signed", "team": "Team Vee", "who": ["Sam_iwnl1"], "note": "2 years."}, season="4"))
-    assert frame.w == 1080 and frame.h < 900
-    assert frame.img.size == (frame.w, frame.h)
-    assert frame.img.getpixel((0, frame.h - 1)) == (255, 255, 255)
 
 
 def test_one_bad_line_does_not_cost_the_column_its_voice(monkeypatch):
@@ -116,7 +108,7 @@ def test_an_approved_trade_posts_both_teams_and_drafts_a_column(monkeypatch):
     monkeypatch.setenv("XAI_API_KEY", "test-key")
     writer(monkeypatch, "Demo wanted a different look.")
     drawn = []
-    monkeypatch.setattr("pactbot.graphics_post.render_png", lambda p, size: drawn.append(p) or render_png(p, size))
+    monkeypatch.setattr("pactbot.graphics_post.render_png", lambda p: drawn.append(p) or render_png(p))
     trade = {"kind": "trade", "teams": ["Team Demo", "Team Champ"],
              "pieces": [{"player": "DemoGuard", "from": "Team Demo", "to": "Team Champ"}]}
     with LocalPostgres() as db:
@@ -140,5 +132,6 @@ def test_an_approved_trade_posts_both_teams_and_drafts_a_column(monkeypatch):
         with psycopg.connect(db.uri) as conn:
             rows = conn.execute("SELECT desk, status, body FROM pact_private.editorial_articles").fetchall()
     assert len(files) == 1 and drawn[0]["teams"] == ["Team Demo", "Team Champ"], chan.sent + chan.edits
+    assert trade_sides(drawn[0]) == [("Team Demo", []), ("Team Champ", ["DemoGuard"])]
     assert [(d, s) for d, s, _ in rows] == [("insider", "review")]
     assert "Demo wanted a different look." in rows[0][2]

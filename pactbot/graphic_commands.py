@@ -92,7 +92,7 @@ def setup(tree, league, guild):
                         raise ValueError("Wait for the verified graphics data feed before previewing live moves.")
                     moves=[r for r in sheet["TX"] if (str(r.get("d")),str(r.get("team")),str(r.get("type"))) not in historical]
             payload=payload_for_preview(league,kind,s,query or "",moves)
-            raw=await asyncio.to_thread(render_png,payload,"poster")
+            raw=await asyncio.to_thread(render_png,payload)
         except ValueError as e:
             await inter.followup.send(str(e)[:300],ephemeral=True)
             return

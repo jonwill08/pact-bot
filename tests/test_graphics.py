@@ -6,7 +6,8 @@ import io
 
 from pactbot.graphics.announce import announcement_key, is_backfill, record_sent, should_announce
 from pactbot.graphics.payloads import game_payload, tx_payload
-from pactbot.graphics.templates import SIZES, render_png
+from pactbot.graphics import brand
+from pactbot.graphics.templates import render, render_png, trade_sides
 from pactbot.graphics_post import game_key, try_png, tx_key
 
 
@@ -28,20 +29,17 @@ def game():
     }
 
 
-def test_png_sizes():
-    payload = game_payload(game(), season="3", games_logged=56, championship=True)
+def test_png_size():
     from PIL import Image
-    for size, dim in SIZES.items():
-        im = Image.open(io.BytesIO(render_png(payload, size)))
-        assert im.width == dim[0]
-        assert im.height == dim[1] if size == "preview" else im.height <= dim[1]  # posters end where the content does
+    im = Image.open(io.BytesIO(render_png(game_payload(game(), season="3", games_logged=56, championship=True))))
+    assert im.size == brand.SIZE == (1080, 1350)
 
 
 def test_missing_logo_and_optional_stats():
     g = game()
     g["sides"][1]["team"] = "Team Phantom"
     g["sides"][1]["players"] = [{"p": "Quiet", "pts": 4, "reb": 1, "ast": 0, "to": 1, "fg": "2/9", "ft": "0/0"}]
-    render_png(game_payload(g, season="3", games_logged=3), "preview")
+    render_png(game_payload(g, season="3", games_logged=3))
 
 
 def test_long_tag_and_blowout():
@@ -49,7 +47,7 @@ def test_long_tag_and_blowout():
     g["sides"][0]["players"][0]["p"] = "XxThisGamertagIsWayTooLongForOneLine12345Xx"
     g["sides"][0]["pts"] = 150
     g["sides"][1]["pts"] = 8
-    render_png(game_payload(g, season="3", games_logged=8), "poster")
+    render_png(game_payload(g, season="3", games_logged=8))
 
 
 def test_try_png_swallows_bad_payload():
@@ -107,13 +105,9 @@ def test_state_failure_prevents_auto_graphic(monkeypatch):
         async def put_state(self,*args):
             return False
     assert asyncio.run(maybe_file(Agent(),{"kind":"add_game"},SimpleNamespace(committed=True),game_payload(game(),season="3"),"test")) is None
-def test_broadcast_palette_and_analysis_templates():
-    from pactbot.graphics import brand
-    from pactbot.graphics.templates import render
-    from pactbot.graphics.canvas import load_mark
 
-    assert brand.logo_path(None).name == "pact-elite-logo.png"
-    assert load_mark(None, (82, 82)).getbbox()
+
+def test_every_kind_of_post_renders_full_size():
     payloads = [
         {"kind": "stock", "season_label": "Season 3", "games_logged": 50,
          "up": [{"kind": "team", "name": "Team Cut", "delta": 24,
@@ -127,15 +121,31 @@ def test_broadcast_palette_and_analysis_templates():
         tx_payload({"type": "Trade", "team": "Team Cut", "who": ["A", "B"], "note": "Recorded trade."}, season="4"),
     ]
     for payload in payloads:
-        for size in SIZES:
-            frame = render(payload, size)
-            assert frame.img.getpixel((0, 0)) == brand.NAVY == (0, 32, 72)
-            assert frame.img.getpixel((0, 135 if size == "preview" else 203)) == brand.ICE
-            assert frame.img.getpixel((0, frame.h - 1)) == brand.WHITE
+        assert render(payload).img.size == brand.SIZE
+
+
+def test_posts_wear_the_winning_teams_colors():
+    winner = render(game_payload(game(), season="3")).theme
+    assert winner == brand.theme("Team Algorithm") != brand.theme("Team Cut")
+    for team in ("Team Algorithm", "Team Ahmad", "Team Cut", "Team Vee", "Team EJ", "Team Tone"):
+        assert brand.logo_path(team), team
+    assert brand.logo_path("Team Mace") is None and brand.theme("Team Mace").main == brand.LEAGUE.main
+
+
+def test_trade_places_players_only_when_it_is_sure():
+    trade = {"type": "Trade", "team": "Team EJ", "teams": ["Team EJ", "Team Vee"], "who": ["IvFlight", "Black00woTTV", "HimSnacksTTV"],
+             "note": "EJ sends Black00woTTV and HimSnacksTTV (Snacks) to Team Vee for IvFlight (Flight). Shown in both updates."}
+    assert trade_sides(tx_payload(trade, season="4")) == [("Team EJ", ["IvFlight"]), ("Team Vee", ["Black00woTTV", "HimSnacksTTV"])]
+    vague = {**trade, "note": "EJ and Vee swap players."}
+    assert trade_sides(tx_payload(vague, season="4")) is None
+    render_png(tx_payload(vague, season="4"))
+    pieces = [{"player": n, "from": "Team EJ", "to": "Team Vee"} for n in trade["who"][1:]] + [
+        {"player": "IvFlight", "from": "Team Vee", "to": "Team EJ"}]
+    assert trade_sides(tx_payload({**vague, "pieces": pieces}, season="4"))[0] == ("Team EJ", ["IvFlight"])
 
 
 def test_team_vee_uses_its_own_logo():
     from pactbot.graphics import brand
     path = brand.logo_path("Team Vee")
     assert path is not None and path.name == "vee-astronaut-logo.png"
-    assert brand.team_palette("Team Vee")["accent"] == (255, 197, 61)
+    assert brand.theme("Team Vee").accent == (255, 197, 61)

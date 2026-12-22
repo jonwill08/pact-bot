@@ -126,6 +126,7 @@ def tx_payload(tx: dict, *, season: str) -> dict:
         "season_label": f"Season {season}" if str(season).isdigit() else str(season),
         "team": tx.get("team") or "League",
         "teams": tx.get("teams") or ([tx.get("team")] if tx.get("team") else []),
+        "pieces": tx.get("pieces") or [],
         "who": who,
         "deal": confirmed,
         "note": note,
