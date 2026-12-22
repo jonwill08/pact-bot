@@ -473,6 +473,7 @@ have Dax ask JohnnyNoHands about his contract". The journalist's questions go up
 1. The quick chat model writes up to five questions from that player's own stats, awards, contract and last game.
    Questions with a number that isn't in the league data are dropped.
 2. Only the named player can use the **Answer** button. They don't need to be an admin, and they can skip questions.
+   Only players and captains in the league data can be tagged, one at a time, never a role, @everyone or @here.
    The bot must know their gamertag (tell it who they are first if it doesn't).
 3. Answers are saved in private state as `media.json`. No migration is needed.
 4. The journalist's column is drafted into the same review queue as every other column, with the answers quoted word for

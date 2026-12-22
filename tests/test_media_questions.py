@@ -184,6 +184,44 @@ def test_nothing_is_posted_when_it_cannot_work(league, ai, monkeypatch):
     assert ch.sent == []
 
 
+def test_only_players_and_captains_get_tagged(league, ai):
+    async def go():
+        m, ch = make(league), Channel()
+        m.agent.ids.links["by_id"].update({"60": "JustWatching", "61": "NewCaptain"})
+        assert "isn't a player or captain" in await m.ask(ch, user(60, "fan"))
+        assert "isn't a player or captain" in await m.ask(ch, user(61, "cap"))
+        league.raw["seasons"]["3"]["captains"] = {"Team New": "NewCaptain"}
+        assert await m.ask(ch, user(61, "cap")) == "" and len(ch.sent) == 1
+        m.agent.found = PLAYER  # even if a name lookup would land on somebody
+        msg = SimpleNamespace(guild=object(), channel=ch, author=ADMIN, role_mentions=[SimpleNamespace(name="Team Vee")])
+        for name in ("<@&123>", "@everyone", "here", "@Team Vee"):
+            assert "not a role" in await m.ask_from_chat(msg, {"player": name})
+        assert len(ch.sent) == 1
+    run(go())
+
+
+@pytest.mark.parametrize("ping", ["@everyone", "@here", "<@&123>", "<@8>"])
+def test_topic_and_questions_cannot_ping_anyone_else(league, monkeypatch, ping):
+    async def fake(*a, **k):
+        return json.dumps({"questions": [f"What do you say to {ping}?", GOOD_QS[0]]})
+    monkeypatch.setattr(llm, "complete_text", fake)
+    m, ch = make(league), Channel()
+    post = run(ask(m, ch, topic=f"ask about {ping}"))
+    assert ping not in post.text and GOOD_QS[0] in post.text
+    allowed = post.mentions.to_dict()
+    assert allowed["users"] == [7] and allowed.get("parse", []) == [] and not allowed.get("roles")
+
+
+def test_someone_else_submitting_the_form_is_refused(league, ai, store):
+    async def go():
+        m, ch = make(league), Channel()
+        post = await ask(m, ch)
+        for who in (OTHER, ADMIN):
+            await answer(m, post, ["not mine to answer"], who=who)
+        assert m.sessions[str(post.id)]["answers"] == [] and not store.rows
+    run(go())
+
+
 def test_unsaved_post_is_taken_down(league, ai):
     m, ch = make(league), Channel()
     m.agent.put_state = AsyncMock(return_value=False)

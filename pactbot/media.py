@@ -18,6 +18,7 @@ from discord import app_commands
 
 from . import editorial, journalists, llm
 from .editorial_facts import FORBIDDEN_HINTS, HATER_OFF_LIMITS, packet_for_interview, player_background, question_problem
+from .identity import norm
 from .journalists import journalist
 from .state import StateError
 
@@ -39,6 +40,22 @@ def clean_answer(text: str) -> str:
     text = re.sub(r'["“”]', "'", text or "")
     text = "".join(" " if ord(c) < 32 or 127 <= ord(c) < 160 else c for c in text)
     return re.sub(r"\s+", " ", text).strip()[:MAX_ANSWER]
+
+
+def is_player(league, tag: str) -> bool:
+    """A player or captain in the league data: box scores, rosters, captains, contract sheets or free agents."""
+    known = set(league.all_players())
+    for s in league.seasons():
+        known |= set((league.season(s).get("captains") or {}).values())
+    known |= {r[1] for sheet in league.raw.get("contracts_s4") or [] for r in sheet.get("rows") or [] if len(r) > 1}
+    known |= {f[1] for f in league.raw.get("free_agents") or [] if isinstance(f, (list, tuple)) and len(f) > 1}
+    return tag in known
+
+
+def names_a_role(msg, name: str) -> bool:
+    """True when the request points at a role, @everyone or @here instead of one person."""
+    key = norm(name)
+    return "<@&" in name or key in ("everyone", "here") or bool(key) and key in {norm(r.name) for r in getattr(msg, "role_mentions", None) or []}
 
 
 def shorten(text: str, n: int) -> str:
@@ -205,6 +222,8 @@ class Media:
         if not tag:
             return (f"I don't know {user.display_name}'s gamertag yet. An admin can tag me with who they are, "
                     "then ask again.")
+        if not is_player(self.league, tag):
+            return f"{tag} isn't a player or captain in the league data, so I didn't tag them."
         try:
             async with self.lock:
                 await self.load()
@@ -237,6 +256,8 @@ class Media:
         if getattr(msg, "guild", None) is None:
             return "Media questions have to be posted in a server channel the player can see, not in a DM."
         name = str(a.get("player") or "")
+        if names_a_role(msg, name):
+            return "Media questions go to one player or captain, not a role or everyone. Ask the admin to name one person."
         user = await self.agent.find_person(msg, name)
         if user is None:
             await self.agent.ids.load()
