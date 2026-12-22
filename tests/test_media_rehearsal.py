@@ -3,6 +3,7 @@ import asyncio
 import io
 import json
 
+import httpx
 import psycopg
 import pytest
 from PIL import Image
@@ -135,3 +136,18 @@ def test_an_approved_trade_posts_both_teams_and_drafts_a_column(monkeypatch):
     assert trade_sides(drawn[0]) == [("Team Demo", []), ("Team Champ", ["DemoGuard"])]
     assert [(d, s) for d, s, _ in rows] == [("insider", "review")]
     assert "Demo wanted a different look." in rows[0][2]
+
+
+def test_the_writer_gets_time_and_room_to_reason(monkeypatch):
+    """Grok took longer than the old 45 seconds on the first live column, three times in a row."""
+    seen = {}
+
+    async def post(http, cfg, body):
+        seen.update(timeout=http.timeout.read, max_tokens=body["max_tokens"])
+        reply = {"paragraphs": [{"kind": "opinion", "text": "Ace was a passenger."}]}
+        return httpx.Response(200, json={"stop_reason": "end_turn", "content": [
+            {"type": "thinking", "thinking": "..."}, {"type": "text", "text": json.dumps(reply)}]})
+    monkeypatch.setattr(llm, "post_with_retry", post)
+    got = asyncio.run(editorial.narrate("hater", packet_for_game(GAME, "s4", 1), cfg=CFG, require_ai=True))
+    assert "Ace was a passenger." in opinions(got)
+    assert seen["timeout"] >= 180 and seen["max_tokens"] >= 4000

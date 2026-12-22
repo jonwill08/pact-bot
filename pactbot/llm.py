@@ -156,8 +156,9 @@ def swap_images_for_note(messages: list) -> bool:
     return hit
 
 
-async def complete_text(http: httpx.AsyncClient, cfg: AIConfig, system: str, user: str, max_tokens: int = 1800) -> str:
-    """One non-tool Messages call. Empty string when the provider is off or the body has no text."""
+async def complete_text(http: httpx.AsyncClient, cfg: AIConfig, system: str, user: str, max_tokens: int = 8000) -> str:
+    """One non-tool Messages call. Empty string when the provider is off or the body has no text.
+    max_tokens leaves room for the model's reasoning as well as the answer."""
     if not cfg.enabled:
         return ""
     body = {
@@ -175,4 +176,7 @@ async def complete_text(http: httpx.AsyncClient, cfg: AIConfig, system: str, use
     for block in data.get("content") or []:
         if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
             parts.append(block["text"])
-    return "\n".join(parts).strip()
+    text = "\n".join(parts).strip()
+    if not text or data.get("stop_reason") == "max_tokens":
+        log.warning("%s editorial reply was %s (stop_reason %s)", cfg.name, "cut off" if text else "empty", data.get("stop_reason"))
+    return text

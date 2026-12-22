@@ -292,6 +292,8 @@ def fallback_article(desk: str, facts: dict) -> dict:
     return {"headline": headline[:160], "dek": dek[:400], "paragraphs": paras}
 
 
+# Grok reasons before it writes and that can't be turned off, so a column can take well over a minute.
+WRITER_TIMEOUT = 180
 NO_COMMENTARY = "The AI writer didn't return usable commentary. Nothing was saved, so you can try again."
 
 
@@ -305,7 +307,7 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
         own = http is None
         client = http
         try:
-            client = client or httpx.AsyncClient(timeout=45)
+            client = client or httpx.AsyncClient(timeout=WRITER_TIMEOUT)
             raw = await llm.complete_text(client, cfg, system, user)
             draft = parse_model_json(raw)
         except Exception:
@@ -315,6 +317,7 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
             if own and client is not None:
                 await client.aclose()
     verified = fallback_article(desk, facts)
+    draft_paragraphs = len(draft["paragraphs"]) if draft else 0
     if draft:
         # Keep the verified claims and title exactly as computed. The model may add
         # interpretation, never substitute a factual paragraph or quote.
@@ -339,6 +342,8 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
     else:
         opinions = []
         draft = verified
+    if draft_paragraphs and not opinions:
+        log.warning("editorial: none of the %d paragraphs the writer sent were usable (%s)", draft_paragraphs, desk)
     if require_ai and cfg.enabled and not opinions:
         raise ValueError(NO_COMMENTARY)
     errors = validate_article(draft, facts, desk)
