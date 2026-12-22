@@ -333,7 +333,9 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
         opinions = [{"kind": "opinion", "text": p["text"]} for p in draft["paragraphs"]
                     if p["kind"] == "opinion" and safe_opinion(p["text"])
                     and not validate_article({**verified, "paragraphs": verified["paragraphs"] + [p]}, facts, desk)][:5]
-        draft = {**verified, "paragraphs": verified["paragraphs"] + opinions}
+        # The stock opinion lines only stand in for a missing writer.
+        kept = [p for p in verified["paragraphs"] if p["kind"] == "fact"] if opinions else verified["paragraphs"]
+        draft = {**verified, "paragraphs": kept + opinions}
     else:
         opinions = []
         draft = verified

@@ -80,6 +80,9 @@ def test_fraud_watch_column_uses_the_published_board(monkeypatch):
     facts = asyncio.run(editorial.facts_for_angle("fraud-watch"))
     assert facts["items"] == ["Ace averages 22.0 points on Team Cut across 5 games. Their teams are 0–5."]
     assert facts["related_players"] == ["Ace"]
+    writer(monkeypatch, "Ace is a passenger with a jump shot.")
+    column = asyncio.run(editorial.narrate("hater", facts, cfg=CFG))
+    assert opinions(column) == ["Ace is a passenger with a jump shot."]  # no stock lines next to the real voice
     raw["graphics_data"]["3"]["boards"]["fraud"]["games"] = 4  # out of date: don't print it
     assert "Ace" not in str(asyncio.run(editorial.facts_for_angle("fraud-watch"))["items"])
 
