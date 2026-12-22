@@ -651,6 +651,16 @@ def test_column_is_written_even_when_discord_leaves_out_the_message(league, ai, 
     run(go())
 
 
+def test_the_daily_limit_does_not_hold_back_an_interview(league, ai, store, monkeypatch):
+    monkeypatch.setattr(Store, "count_today", AsyncMock(return_value=99))
+
+    async def go():
+        m, ch = make(league), Channel()
+        await answer(m, await ask(m, ch), ["We're not done."])
+        assert len(store.rows) == 1
+    run(go())
+
+
 def test_unwritten_columns_are_picked_up_after_a_restart(league, ai, store):
     async def go():
         m, ch = make(league), Channel()
@@ -928,6 +938,9 @@ def test_full_run_on_postgres(league, ai, monkeypatch):
             row = await (await conn.execute("SELECT status, journalist_id, related_players, body FROM pact_private.editorial_articles")).fetchone()
             assert row[:3] == ("review", "dax-bramble", ["JohnnyNoHands"]) and '"Nobody can guard me."' in row[3]
             store = editorial.EditorialStore()
+            assert await store.count_today() == 0       # interviews don't use up the day's columns
+            await conn.execute("UPDATE pact_private.editorial_articles SET grounding='{\"event_ids\": [\"angle:x\"]}'")
+            assert await store.count_today() == 1
             slug = (await (await conn.execute("SELECT slug FROM pact_private.editorial_articles")).fetchone())[0]
             new = {"headline": "New", "dek": "New", "body": "New", "paragraphs": [], "sample_size_note": "n", "grounding": {}, "fact_hash": "abcdefgh"}
             assert await store.status_of(slug) == "review" and await store.replace_draft(slug, new)
