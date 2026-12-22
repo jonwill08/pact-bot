@@ -1,53 +1,41 @@
-"""League colors, team palettes, and bundled marks. No player photography."""
+"""League and team colors, artwork and fonts. No player photography."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 ASSETS = Path(__file__).resolve().parent / "assets"
 FONTS = ASSETS / "fonts"
 LOGOS = ASSETS / "logos"
 
-NAVY = (0, 32, 72)
-NAVY_2 = (15, 51, 92)
-INK = NAVY
-MUTED = (68, 94, 122)
-BLUE = (112, 176, 224)
-GOLD = (224, 176, 96)
 WHITE = (255, 255, 255)
-ICE = (238, 245, 251)
-LINE = (207, 222, 237)
-GREEN = (21, 112, 76)
-RED = (167, 49, 63)
-GREEN_BG = (230, 245, 237)
-RED_BG = (253, 237, 239)
+GREEN = (74, 222, 128)
+RED = (248, 113, 113)
 
-# Broadcast sizes. Poster is Discord; preview is website / Open Graph.
-SIZES = {
-    "poster": (1080, 1350),
-    "preview": (1200, 630),
+SIZE = (1080, 1350)  # 4:5, the tallest shape phone feeds show without cropping
+
+
+@dataclass(frozen=True)
+class Theme:
+    base: tuple[int, int, int]    # near-black background
+    main: tuple[int, int, int]    # the team's strong color
+    accent: tuple[int, int, int]  # highlights; readable on base
+    logo: str | None = None
+    fade: bool = False            # artwork fills its square, so its edges are faded into the background
+
+
+LEAGUE = Theme((4, 16, 38), (22, 74, 138), (224, 176, 96), "pact-elite-logo.png")
+_AHMAD = Theme((20, 10, 34), (84, 38, 128), (224, 184, 74), "beasley-elite-logo.png")
+TEAMS = {
+    "algorithm": Theme((18, 8, 31), (104, 42, 168), (240, 172, 62), "algorithm-logo.png"),
+    "ahmad": _AHMAD,
+    "beasley elite": _AHMAD,
+    "cut": Theme((28, 8, 21), (184, 38, 118), (255, 164, 220), "cut-logo.png"),
+    "vee": Theme((9, 10, 13), (72, 78, 90), (255, 197, 61), "vee-astronaut-logo.png", True),
+    "ej": Theme((5, 11, 19), (22, 88, 150), (150, 212, 255), "ej-wrist-syndicate-logo.webp", True),
+    "tone": Theme((17, 11, 8), (190, 68, 12), (255, 155, 74), "tone-crashout-logo.webp", True),
 }
-
-TEAM_COLORS: dict[str, dict[str, tuple[int, int, int]]] = {
-    "team cut": {"primary": (166, 27, 105), "accent": (255, 164, 220), "ink": WHITE},
-    "team algorithm": {"primary": (91, 45, 145), "accent": (212, 160, 23), "ink": WHITE},
-    "team ahmad": {"primary": (91, 45, 145), "accent": (212, 160, 23), "ink": WHITE},
-    "beasley elite": {"primary": (91, 45, 145), "accent": (212, 160, 23), "ink": WHITE},
-    "team vee": {"primary": (23, 25, 29), "accent": (255, 197, 61), "ink": WHITE},
-}
-
-TEAM_LOGOS = {
-    "team algorithm": "algorithm-logo.png",
-    "team cut": "cut-logo.png",
-    "team ahmad": "beasley-elite-logo.png",
-    "beasley elite": "beasley-elite-logo.png",
-    "team vee": "vee-astronaut-logo.png",
-}
-
-WOLF = "pact-wolf.webp"
-LEAGUE_MARK = "pact-elite-logo.png"
-FONT_REG = "DejaVuSans.ttf"
-FONT_BOLD = "DejaVuSans-Bold.ttf"
 
 
 def short_team(name: str) -> str:
@@ -55,33 +43,13 @@ def short_team(name: str) -> str:
     return n[5:] if n.lower().startswith("team ") else n or "League"
 
 
-def team_key(name: str) -> str:
-    return (name or "").strip().lower()
+def theme(team: str | None) -> Theme:
+    """A team's colors and logo. Teams without artwork yet get league colors and no logo."""
+    if not team:
+        return LEAGUE
+    return TEAMS.get(short_team(team).lower()) or Theme(LEAGUE.base, LEAGUE.main, LEAGUE.accent)
 
 
-def team_palette(name: str) -> dict[str, tuple[int, int, int]]:
-    return TEAM_COLORS.get(team_key(name), {"primary": NAVY_2, "accent": BLUE, "ink": WHITE})
-
-
-def logo_path(name: str | None) -> Path | None:
-    if not name:
-        path = LOGOS / LEAGUE_MARK
-        return path if path.is_file() else None
-    file = TEAM_LOGOS.get(team_key(name))
-    if file:
-        path = LOGOS / file
-        return path if path.is_file() else None
-    return None
-
-
-def wolf_path() -> Path | None:
-    path = LOGOS / WOLF
-    return path if path.is_file() else None
-
-
-def font_path(bold: bool = False) -> Path:
-    path = FONTS / (FONT_BOLD if bold else FONT_REG)
-    if path.is_file():
-        return path
-    fallback = Path("/usr/share/fonts/truetype/dejavu") / ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
-    return fallback
+def logo_path(team: str | None) -> Path | None:
+    name = theme(team).logo
+    return LOGOS / name if name and (LOGOS / name).is_file() else None

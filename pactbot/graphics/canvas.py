@@ -1,171 +1,171 @@
-"""Pillow canvas helpers for the league broadcast design."""
+"""Pillow helpers for the social posts."""
 
 from __future__ import annotations
 
-from io import BytesIO
 from functools import lru_cache
-from pathlib import Path
+from io import BytesIO
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 from . import brand
+from .brand import Theme
+
+FACES = {
+    "display": "BarlowCondensed-BlackItalic.ttf",
+    "bold": "BarlowCondensed-Bold.ttf",
+    "text": "BarlowCondensed-SemiBold.ttf",
+    "fallback": "DejaVuSans-Bold.ttf",
+}
 
 
-@lru_cache(maxsize=128)
-def load_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    path = brand.font_path(bold)
-    try:
-        return ImageFont.truetype(str(path), size)
-    except OSError:
-        return ImageFont.load_default()
+@lru_cache(maxsize=256)
+def load_font(size: int, face: str = "bold") -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(brand.FONTS / FACES[face]), size)
 
 
-def luminance(rgb: tuple[int, int, int]) -> float:
-    r, g, b = [c / 255 for c in rgb]
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+def _drawable(s: str) -> bool:
+    """The display font covers Latin. Anything else (emoji-style gamertags) uses the wide fallback."""
+    return all(ord(c) < 0x180 or c in "–—…’‘“”•" for c in s)
 
 
-def ink_on(bg: tuple[int, int, int]) -> tuple[int, int, int]:
-    return brand.NAVY if luminance(bg) > 0.62 else brand.WHITE
+def mix(a, b, t: float):
+    return tuple(round(x + (y - x) * t) for x, y in zip(a, b))
 
 
-def _open(path: Path) -> Image.Image:
-    img = Image.open(path)
-    return img.convert("RGBA")
-
-
-def fit_image(img: Image.Image, box: tuple[int, int]) -> Image.Image:
-    w, h = box
-    scaled = img.copy()
-    scaled.thumbnail((w, h), Image.Resampling.LANCZOS)
-    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    out.paste(scaled, ((w - scaled.width) // 2, (h - scaled.height) // 2))
-    return out
-
-
-@lru_cache(maxsize=64)
-def load_mark(team: str | None, box: tuple[int, int]) -> Image.Image:
+@lru_cache(maxsize=32)
+def load_logo(team: str | None, size: int) -> Image.Image | None:
     path = brand.logo_path(team)
-    if path and path.is_file():
-        try:
-            return fit_image(_open(path), box)
-        except Exception:
-            pass
-    pal = brand.team_palette(team or "")
-    img = Image.new("RGBA", box, (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    pad = max(2, min(box) // 16)
-    d.ellipse((pad, pad, box[0] - pad, box[1] - pad), fill=pal["primary"] + (255,))
-    initials = "".join(ch for ch in brand.short_team(team or "P") if ch.isalnum())[:2].upper() or "P"
-    font = load_font(max(14, min(box) // 3), bold=True)
-    bbox = d.textbbox((0, 0), initials, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    d.text(((box[0] - tw) / 2 - bbox[0], (box[1] - th) / 2 - bbox[1]), initials, font=font, fill=pal["ink"])
+    if not path:
+        return None
+    img = Image.open(path).convert("RGBA")
+    img = img.crop(img.getchannel("A").getbbox() or (0, 0, *img.size))
+    scale = min(size / img.height, 1.3 * size / img.width)  # wide artwork may run wider than it is tall
+    img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.Resampling.LANCZOS)
+    if brand.theme(team).fade and size >= 200:
+        edge = Image.new("L", img.size, 0)
+        pad = size // 20
+        ImageDraw.Draw(edge).rounded_rectangle((pad, pad, img.width - pad, img.height - pad), size // 7, fill=255)
+        img.putalpha(ImageChops.multiply(img.getchannel("A"), edge.filter(ImageFilter.GaussianBlur(pad // 2))))
     return img
 
 
-class Frame:
-    def __init__(self, kind: str = "poster"):
-        if kind not in brand.SIZES:
-            raise ValueError(f"unknown size {kind}")
-        self.kind = kind
-        self.w, self.h = brand.SIZES[kind]
-        self.compact = kind == "preview"
-        self.img = Image.new("RGB", (self.w, self.h), brand.ICE)
-        self.draw = ImageDraw.Draw(self.img)
-        self.margin = 36 if self.compact else 48
+def _glow(size, color, box, strength: int) -> Image.Image:
+    """A soft light, blurred at quarter size."""
+    w, h = size
+    mask = Image.new("L", (w // 4, h // 4), 0)
+    ImageDraw.Draw(mask).ellipse([v // 4 for v in box], fill=strength)
+    layer = Image.new("RGBA", size, color + (0,))
+    layer.putalpha(mask.filter(ImageFilter.GaussianBlur(38)).resize(size, Image.Resampling.BILINEAR))
+    return layer
 
-    def refresh(self) -> None:
-        self.draw = ImageDraw.Draw(self.img)
 
-    def paste_mark(self, mark: Image.Image, xy: tuple[int, int]) -> None:
-        base = self.img.convert("RGBA")
-        base.alpha_composite(mark, xy)
-        self.img = base.convert("RGB")
-        self.refresh()
+class Post:
+    margin = 64
+
+    def __init__(self, theme: Theme, other: Theme | None = None):
+        self.w, self.h = brand.SIZE
+        self.theme = theme
+        self.img = Image.new("RGBA", brand.SIZE, theme.base + (255,))
+        self._background(theme, other)
 
     @property
-    def content_end(self) -> int:
-        return self.h - (58 if self.compact else 82)
+    def draw(self) -> ImageDraw.ImageDraw:
+        return ImageDraw.Draw(self.img)
 
-    def header(self, kicker: str, title: str, sub: str = "") -> int:
-        bar = 128 if self.compact else 195
-        self.draw.rectangle((0, 0, self.w, bar), fill=brand.NAVY)
-        self.draw.rectangle((0, bar, self.w, bar + 5), fill=brand.GOLD)
-        m = self.margin
-        tile = 94 if self.compact else 136
-        tx = self.w - m - tile
-        ty = (bar - tile) // 2
-        self.rounded((tx, ty, tx + tile, ty + tile), brand.WHITE, 12)
-        self.paste_mark(load_mark(None, (tile - 12, tile - 12)), (tx + 6, ty + 6))
-        width = tx - m - 22
-        self.fit(kicker.upper(), m, 15 if self.compact else 25, width,
-                 16 if self.compact else 23, fill=brand.GOLD)
-        self.fit(title, m, 37 if self.compact else 62, width,
-                 42 if self.compact else 60, fill=brand.WHITE)
-        self.fit(sub, m, 94 if self.compact else 142, width,
-                 17 if self.compact else 24, bold=False, fill=brand.BLUE)
-        return bar + (18 if self.compact else 28)
+    def _background(self, a: Theme, b: Theme | None) -> None:
+        w, h = self.w, self.h
+        if b:  # two teams: split the post on a slant
+            half = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(half).polygon([(w * .60, 0), (w, 0), (w, h), (w * .40, h)], fill=255)
+            self.img.paste(Image.new("RGBA", (w, h), b.base + (255,)), (0, 0), half)
+            left = _glow((w, h), a.main, (-260, 120, 520, 900), 235)
+            right = _glow((w, h), b.main, (560, 120, 1340, 900), 235)
+            right.putalpha(ImageChops.multiply(right.getchannel("A"), half))
+            left.putalpha(ImageChops.multiply(left.getchannel("A"), ImageChops.invert(half)))
+            self.img.alpha_composite(left)
+            self.img.alpha_composite(right)
+        else:
+            self.img.alpha_composite(_glow((w, h), a.main, (60, -140, 1020, 860), 245))
+        stripes = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(stripes)
+        for i, x in enumerate(range(-500, w + 500, 150)):
+            d.polygon([(x + 330, 0), (x + 380 + 22 * (i % 3), 0), (x + 50 + 22 * (i % 3), h), (x, h)], fill=(255, 255, 255, 9))
+        self.img.alpha_composite(stripes)
+        # Darker toward the bottom, where the text sits.
+        shade = Image.linear_gradient("L").resize((w, h)).point(lambda v: max(0, int((v - 95) * 1.25)))
+        dark = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        dark.paste(Image.new("RGBA", (w, h), mix(a.base, (0, 0, 0), .35) + (255,)), (0, 0), shade)
+        self.img.alpha_composite(dark)
 
-    def footer(self, line: str) -> None:
-        y = self.content_end + 10
-        self.draw.rectangle((0, y, self.w, self.h), fill=brand.WHITE)
-        self.draw.line((0, y, self.w, y), fill=brand.LINE, width=2)
-        self.fit(line, self.margin, y + (13 if self.compact else 22),
-                 self.w - 2 * self.margin, 15 if self.compact else 20,
-                 bold=False, fill=brand.MUTED)
+    # text -------------------------------------------------------------
 
-    def rounded(self, box: tuple[int, int, int, int], fill, radius: int = 18) -> None:
-        self.draw.rounded_rectangle(box, radius=radius, fill=fill)
+    def _font(self, s: str, size: int, face: str):
+        return load_font(size, face) if _drawable(s) else load_font(max(12, int(size * .72)), "fallback")
 
-    def text(self, s: str, x: int, y: int, size: int, *, bold: bool = False, fill=brand.INK) -> None:
-        font = load_font(size, bold)
-        self.draw.text((x, y), s, font=font, fill=fill)
+    def width(self, s: str, size: int, face: str = "bold") -> float:
+        return self._font(s, size, face).getlength(s)
 
-    def measure(self, s: str, size: int, bold: bool = False) -> tuple[int, int]:
-        font = load_font(size, bold)
-        b = self.draw.textbbox((0, 0), s, font=font)
-        return b[2] - b[0], b[3] - b[1]
+    def fit_size(self, s: str, max_w: float, size: int, face: str = "bold", floor: int = 20) -> int:
+        while size > floor and self.width(s, size, face) > max_w:
+            size -= 2
+        return size
 
-    def fit(self, s: str, x: int, y: int, max_w: int, size: int, *, bold: bool = True, fill=brand.INK, min_size: int = 16) -> int:
-        text = s or ""
-        used = size
-        while used > min_size:
-            w, _ = self.measure(text, used, bold)
-            if w <= max_w:
-                break
-            used -= 1
-        if self.measure(text, used, bold)[0] > max_w:
-            while text and self.measure(text + "…", used, bold)[0] > max_w:
-                text = text[:-1]
-            text = (text + "…") if text else "…"
-        self.text(text, x, y, used, bold=bold, fill=fill)
-        return used
+    def text(self, s: str, x: float, y: float, size: int, *, face="bold", fill=brand.WHITE, max_w=None, anchor="ls") -> int:
+        """Draw one line on baseline y, shrunk (then cut) to max_w. Returns the size used."""
+        s = str(s)
+        if max_w:
+            size = self.fit_size(s, max_w, size, face)
+            if self.width(s, size, face) > max_w:
+                while s and self.width(s + "…", size, face) > max_w:
+                    s = s[:-1]
+                s += "…"
+        self.draw.text((x, y), s, font=self._font(s, size, face), fill=fill, anchor=anchor)
+        return size
 
-    def wrap(self, s: str, max_w: int, size: int, *, bold: bool = False, max_lines: int = 4) -> list[str]:
-        words = (s or "").split()
-        if not words:
-            return []
-        lines: list[str] = []
-        cur = words[0]
-        for w in words[1:]:
-            trial = f"{cur} {w}"
-            if self.measure(trial, size, bold)[0] <= max_w:
-                cur = trial
+    def wrap(self, s: str, max_w: float, size: int, face: str = "text", lines: int = 2) -> list[str]:
+        out: list[str] = []
+        for word in str(s).split():
+            if out and self.width(f"{out[-1]} {word}", size, face) <= max_w:
+                out[-1] += f" {word}"
             else:
-                lines.append(cur)
-                cur = w
-        lines.append(cur)
-        if len(lines) > max_lines:
-            kept = lines[:max_lines]
-            last = kept[-1]
-            while last and self.measure(last + "…", size, bold)[0] > max_w:
+                out.append(word)
+        if len(out) > lines:
+            last = out[lines - 1]
+            while last and self.width(last + "…", size, face) > max_w:
                 last = last[:-1]
-            kept[-1] = (last + "…") if last else "…"
-            return kept
-        return lines
+            out = out[:lines - 1] + [last.rstrip(" ,;") + "…"]
+        return out
+
+    # shapes and art ---------------------------------------------------
+
+    def panel(self, box, fill, alpha: int = 255, slant: int = 0, outline=None) -> None:
+        layer = Image.new("RGBA", self.img.size, (0, 0, 0, 0))
+        x0, y0, x1, y1 = box
+        ImageDraw.Draw(layer).polygon([(x0 + slant, y0), (x1 + slant, y0), (x1, y1), (x0, y1)], fill=tuple(fill) + (alpha,), outline=outline)
+        self.img.alpha_composite(layer)
+
+    def logo(self, team: str | None, cx: float, cy: float, size: int, alpha: float = 1.0) -> None:
+        """The team's artwork, or its name set large when it has none yet."""
+        art = load_logo(team, size)
+        if art is None:
+            name = brand.short_team(team or "").upper()
+            fs = self.fit_size(name, size * .92, int(size * .7), "display")
+            self.text(name, cx, cy, fs, face="display", fill=mix(self.theme.base, brand.theme(team).accent, alpha), anchor="mm")
+            return
+        if alpha < 1:
+            art = art.copy()
+            art.putalpha(art.getchannel("A").point(lambda v: int(v * alpha)))
+        self.img.alpha_composite(self._clip(art, cx, cy), (max(0, round(cx - art.width / 2)), max(0, round(cy - art.height / 2))))
+
+    def _clip(self, art: Image.Image, cx: float, cy: float) -> Image.Image:
+        x, y = round(cx - art.width / 2), round(cy - art.height / 2)
+        return art.crop((max(0, -x), max(0, -y), min(art.width, self.w - x), min(art.height, self.h - y)))
+
+    def masthead(self, left: str) -> None:
+        self.text(left.upper(), self.margin, 82, 34, fill=self.theme.accent, max_w=640)
+        self.text("PACT NETWORK", self.w - self.margin, 82, 34, face="display", anchor="rs")
 
     def png_bytes(self) -> bytes:
         buf = BytesIO()
-        self.img.save(buf, format="PNG", compress_level=5)
+        self.img.convert("RGB").save(buf, format="PNG", compress_level=5)
         return buf.getvalue()

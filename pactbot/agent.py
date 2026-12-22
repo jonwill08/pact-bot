@@ -1126,6 +1126,10 @@ class Agent:
                 if not moves: return None
                 move = moves[0]
                 season = str(event.get("season") or season).removeprefix("s")
+                if move.get("type") == "Trade" and not move.get("teams"):  # the log names one team; the approval has both
+                    trade = next((mv for mv in (change.get("args") or {}).get("moves") or []
+                                  if mv.get("kind") == "trade" and move.get("team") in (mv.get("teams") or [])), {})
+                    move = {**move, "teams": trade.get("teams"), "pieces": trade.get("pieces")}
                 return await maybe_file(self, change, done, payload_for_move(move, season), tx_key(move))
         except Exception:
             log.exception("graphic preparation failed; preserving text")

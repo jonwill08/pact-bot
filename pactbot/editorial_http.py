@@ -78,7 +78,7 @@ async def _generate(request: Request):
         return JSONResponse({"ok": False, "error": "Unknown desk"}, status_code=400)
     try:
         facts = await editorial.current_offseason_facts(angle)
-        row = await editorial.generate_for_facts(desk, facts, store=editorial.EditorialStore())
+        row = await editorial.generate_for_facts(desk, facts, store=editorial.EditorialStore(), require_ai=True)
         return JSONResponse({"ok": True, "slug": row["slug"], "duplicate": bool(row.get("duplicate"))})
     except ValueError as e:
         return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=400)

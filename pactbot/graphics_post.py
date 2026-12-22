@@ -40,9 +40,9 @@ def payload_for_move(move: dict, season: str) -> dict:
     return tx_payload(move, season=season)
 
 
-def try_png(payload: dict, size: str = "poster") -> bytes | None:
+def try_png(payload: dict) -> bytes | None:
     try:
-        return render_png(payload, size)
+        return render_png(payload)
     except Exception:
         log.exception("graphic render failed; using text announcement")
         return None
