@@ -1,7 +1,8 @@
 """Player media questions: a Pact Network journalist asks, the player answers, and a column quotes the answers.
 
-An admin starts it with /media-questions or by tagging the bot. The questions go up in that channel with an Answer
-button only the named player can use. Answers are kept in private state (media.json), then a column that quotes them
+An admin starts it with /media-questions or by tagging the bot. Code works out the stories worth asking about, the AI
+writes questions from them, and a second pass acting as the editor keeps the best. An admin approves the set, and only then
+does it go up in that channel with an Answer button only the named player can use. Answers are kept in private state (media.json), then a column that quotes them
 is drafted into the editorial review queue. Nothing reaches the site until an admin publishes that draft.
 """
 from __future__ import annotations
@@ -22,6 +23,7 @@ from .editorial_facts import FORBIDDEN_HINTS, HATER_OFF_LIMITS, packet_for_inter
 from .identity import norm
 from .journalists import journalist
 from .state import StateError
+from .storylines import stories
 
 log = logging.getLogger("pactbot.media")
 
@@ -31,11 +33,13 @@ MAX_ANSWER = 300
 MAX_TOPIC = 200
 KEEP = 100         # interviews kept in private state; a drafted column carries its own copy of the answers
 DEFAULT_DESK = "reporter"
-QUESTION_TIMEOUT = 90  # an admin is waiting in chat
+QUESTION_TIMEOUT = 120  # an admin is waiting in chat
+SPARE = 5              # extra questions written so the editor has something to cut
 ARTICLE_STYLE = 3      # bump it to have recent unpublished interview columns written again
 RESUME_DAYS = 3        # unwritten columns this recent are picked up again when the bot starts
 CONSENT = "Your answers may be quoted on the league site after an admin approves them."
 STORAGE_DOWN = "Private bot storage is unavailable, so answers couldn't be saved. Nothing was posted. Try again later."
+GONE = "Somebody else already handled these, or they changed. If the note is still up, press **Review** on it again."
 QUIET = discord.AllowedMentions.none()
 
 
@@ -66,84 +70,203 @@ def shorten(text: str, n: int) -> str:
     return text if len(text) <= n else text[:n - 1].rstrip() + "…"
 
 
-def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tuple[str, str]:
+CHAMPIONS_RULE = ("Champions didn't fail. If their last season ended with a title, every question treats them as the team everyone is chasing: "
+                  "doing it again, who carried them, who is coming for them. Never ask about a game they lost on the way.")
+
+# Everyone in it is made up. It shows what a question should sound like without favoring any real team.
+EXAMPLES = """EXAMPLES (a made-up league: copy how they sound, never their words)
+Story: Harbor lost the final by one game. Dovetail, their top scorer, is gone.
+Good: "Who gets the ball now when Harbor needs a basket?" (short, sounds spoken, only the captain can answer it)
+Good: "What did you tell the group the morning after that last game?" (gets a real memory)
+Bad: "What must you change after the 9-5 season?" (could be asked of anybody)
+Bad: "How do you use Marlowe given 11.2 points in 12 games?" (reads a stat sheet out loud and never says why it matters)
+Bad: "Is it important to start fast?" (yes, and then what)"""
+
+
+def question_prompt(desk: str, facts: dict, told: list[dict], count: int, topic: str = "", kept: list[str] = (), cut: list[str] = ()) -> tuple[str, str]:
+    """told: the stories from storylines.py. kept and cut: earlier questions for the same press conference."""
     j = journalist(desk)
     if facts.get("about") == "team":
-        focus = (f"- Ask {facts['player']} about {facts['team']}, not about themselves: how this group will play, who fits with whom, last season's results and what comes next. "
-                 "Never ask about their own stats, awards or contract. "
-                 + ("They are the captain, so hold them to account for how the team plays.\n" if facts["role"] == "captain" else "They are a player on the team, not the captain.\n"))
+        focus = (f"- Ask {facts['player']} about {facts['team']}, not about themselves. Never ask about their own stats, awards or contract. "
+                 + ("They are the captain, so ask what only the captain can answer.\n" if facts["role"] == "captain" else "They are a player on the team, not the captain.\n"))
     else:
-        focus = "- Make each one about this player: how they play, their numbers, awards, teammates or last game. Nothing you could ask anybody.\n"
+        focus = "- Ask about this player: their game, their season, their teammates. Nothing you could ask anybody.\n"
     if desk == "hater":
-        focus += ("- Every jab has to be true, and one true jab beats three made-up ones. Find the real weak spot in FACTS and go at it.\n"
-                  "- Check how their last season finished first. Champions didn't fail: needle them about doing it twice, who carried them, or who is coming for them.\n")
+        focus += "- Every jab has to be true, and one true jab beats three made-up ones. Leave them room to hit back.\n"
     system = (
         f"{j['voice']}\n\n"
         "THE JOB\n"
-        f"You are at a press conference with {facts['player']}. Write {count} questions to ask them, in your own voice. "
+        f"You are at a press conference with {facts['player']}. Write {count} questions to ask them, in your own voice. An editor picks the best ones. "
         "Return JSON only: {\"questions\": [\"...\"]}.\n\n"
         "HOW TO ASK\n"
-        "- One question each, at most 15 words, ending in a question mark. Talk to the player as you.\n"
+        "- STORIES says what matters most right now, biggest first. Every question comes out of one of them. Start with the biggest, use at least three if there are that many, "
+        "and never write more than three questions on the same one.\n"
+        "- The line after each story is what people wonder about it. Use it to think, then ask in your own words.\n"
+        "- One question each, at most 18 words, ending in a question mark. Say it the way you'd say it out loud to their face.\n"
         f"{focus}"
-        "- Most of them are about playing basketball: who shares the floor, who takes the shots, what has to change from last season, how to beat a rival. "
-        "how_they_play in FACTS shows who shoots and who scored more or less with a teammate in the game. Use it when it has something.\n"
+        f"- {CHAMPIONS_RULE}\n"
+        "- A fan who hasn't seen STORIES has to understand it. Use a number only when the question is about that number, and then give the whole comparison.\n"
         "- At most one is about contracts, tokens, signings or trades.\n"
-        "- Ask things that can't be answered yes or no. Cover different ground each time and save the toughest for last.\n\n"
+        "- Ask things that can't be answered yes or no.\n\n"
         "RULES (a question that breaks one is thrown away)\n"
-        "- Every number and every claim must come from FACTS or TOPIC. Don't invent events, quotes, beef or feelings.\n"
-        "- Copy a number together with what it counts. Tokens are contract budget, never games. Don't add up, subtract or count streaks.\n"
-        "- FACTS has final scores only. Nothing about leads, comebacks, single plays or what position anyone plays. No deadlines.\n"
-        "- An older season was a different roster. Say contract terms and moves in plain words a player would use.\n"
-        "- No quotation marks. Basketball and league business only, nothing about real lives. No profanity and no slurs.\n"
-        f"- Never use these words: {', '.join(FORBIDDEN_HINTS + HATER_OFF_LIMITS)}."
+        "- Every number and every claim must come from STORIES or TOPIC. Don't invent events, quotes, beef, feelings or reasons.\n"
+        "- Copy a number exactly, with what it counts. Don't add up, subtract or count streaks.\n"
+        "- Nothing about leads, comebacks, single plays or what position anyone plays. No deadlines.\n"
+        "- No quotation marks. Write gamertags exactly as given. Basketball and league business only, nothing about real lives. No profanity and no slurs.\n"
+        f"- Never use these words: {', '.join(FORBIDDEN_HINTS + HATER_OFF_LIMITS)}.\n\n"
+        f"{EXAMPLES}"
     )
-    user = "FACTS\n" + json.dumps(facts, indent=2, ensure_ascii=True)
+    user = story_sheet(facts, told)
     if topic:
-        user += "\n\nTOPIC (what the league admin wants asked about)\n" + topic
+        user += "\n\nTOPIC (what the league admin wants asked about, so most questions are about this)\n" + topic
+    if kept:
+        user += "\n\nALREADY CHOSEN (don't ask these again)\n" + "\n".join(f"- {q}" for q in kept)
+    if cut:
+        user += "\n\nTURNED DOWN (don't repeat these or make the same mistake)\n" + "\n".join(f"- {q}" for q in cut)
     return system, user
+
+
+def story_sheet(facts: dict, told: list[dict]) -> str:
+    return (f"{facts['now']}\n\n" if facts.get("now") else "") + "STORIES\n" + "\n".join(f"{i}. {x['facts']}\n   People wonder: {x['asks']}." for i, x in enumerate(told, 1))
+
+
+def editor_prompt(desk: str, facts: dict, told: list[dict], questions: list[str], count: int, topic: str = "", kept: list[str] = ()) -> tuple[str, str]:
+    j = journalist(desk)
+    system = (
+        f"You are the editor of Pact Network, a fan site for a basketball video game league. {j['name']} ({j['title']}) wrote these questions for a press conference with {facts['player']}. "
+        f"Keep the best {count} and cut the rest. You can't rewrite them.\n\n"
+        "KEEP a question only when all of this is true\n"
+        "- A good reporter would really ask it, out loud, given how this team's season went.\n"
+        "- It gets the story right. " + CHAMPIONS_RULE + "\n"
+        "- A fan who hasn't seen STORIES understands it, and any number in it means something without explanation.\n"
+        "- Only this person could answer it, and the answer could be interesting.\n"
+        "- It doesn't answer itself, can't be answered yes or no, and isn't two questions in one.\n"
+        + ("- A jab is fine from this writer when it's true and leaves room to hit back.\n" if desk == "hater" else "")
+        + "\nTHE SET\n"
+        "- No two questions that would get the same answer, no more than two on one story, and at most one about contracts, tokens or moves.\n"
+        "- Put an easy one first and the toughest last.\n"
+        f"- If fewer than {count} are good, keep fewer. Never keep a weak one to fill the list.\n\n"
+        "Return JSON only: {\"keep\": [question numbers in the order to ask them], \"cut\": {\"question number\": \"why, in a few words\"}}."
+    )
+    user = story_sheet(facts, told)
+    if topic:
+        user += "\n\nTOPIC (what the league admin asked for)\n" + topic
+    if kept:
+        user += "\n\nALREADY CHOSEN (the new ones have to be different)\n" + "\n".join(f"- {q}" for q in kept)
+    return system, user + "\n\nQUESTIONS\n" + "\n".join(f"{i}. {q}" for i, q in enumerate(questions, 1))
 
 
 _PAPERWORK = re.compile(r"\b(contracts?|deals?|tokens?|cap space|sign(ed|ing|ings)?|re-?sign\w*|extensions?|extend\w*|options?|trad(e|ed|es|ing)|waived?|"
                         r"guaranteed?|spen[dt]\w*|budget|(one|two|three|four|\d)[ -]years?)\b", re.I)
 
 
-def parse_questions(text: str, facts: dict, topic: str, count: int) -> list[str]:
+def _too_much_paperwork(q: str, others: list[str], topic: str) -> bool:
+    return bool(_PAPERWORK.search(q)) and not _PAPERWORK.search(topic) and any(_PAPERWORK.search(o) for o in others)
+
+
+def parse_questions(text: str, facts: dict, topic: str, count: int, seen: list[str] = (), dropped: list[str] | None = None) -> list[str]:
+    """The questions that pass the fact checks. dropped collects the others with the reason."""
     data = editorial.parse_model_json(text) or {}
     out: list[str] = []
     for q in data.get("questions") or []:
         q = re.sub(r"\s+", " ", q).strip() if isinstance(q, str) else ""
-        if not q or q in out:
+        if not q or q in out or q in seen:
             continue
         problem = question_problem(q, {**facts, "topic": topic})
         if problem:
             log.info("media question dropped: %s", problem)
-            continue
-        if _PAPERWORK.search(q) and not _PAPERWORK.search(topic) and any(_PAPERWORK.search(o) for o in out):
-            log.info("media question dropped: one about contracts is enough")
+            if dropped is not None:
+                dropped.append(f"{q} ({problem})")
             continue
         out.append(q)
     return out[:count]
 
 
-async def write_questions(cfg: llm.AIConfig, desk: str, facts: dict, count: int, topic: str = "") -> list[str]:
-    """The quick chat model writes them and the main model steps in if it can't. Empty when neither gave usable ones.
+def parse_picks(text: str, questions: list[str], topic: str, count: int, kept: list[str] = ()) -> tuple[list[str], list[str]] | None:
+    """(kept, cut with the reason), or None when the editor's reply can't be used."""
+    data = editorial.parse_model_json(text)
+    if not isinstance(data, dict) or not isinstance(data.get("keep"), list):
+        return None
+    picks: list[str] = []
+    for n in data["keep"]:
+        i = int(n) if str(n).strip().isdigit() else 0
+        if 1 <= i <= len(questions) and questions[i - 1] not in picks and not _too_much_paperwork(questions[i - 1], [*kept, *picks], topic):
+            picks.append(questions[i - 1])
+    if data["keep"] and not picks:
+        return None
+    why = data.get("cut") if isinstance(data.get("cut"), dict) else {}
+    picks = picks[:count]
+    return picks, [f"{q} ({str(why.get(str(i)) or 'not as good as the others')[:120]})" for i, q in enumerate(questions, 1) if q not in picks]
 
-    The hater goes to the main model first: trash talk is where the quick one bent the facts to fit the joke."""
-    system, user = question_prompt(desk, facts, count, topic)
-    order = (cfg.model, cfg.chat_model) if desk == "hater" else (cfg.chat_model, cfg.model)
-    best: list[str] = []
+
+async def _ask_ai(http, cfg: llm.AIConfig, model: str, prompt: tuple[str, str]) -> str:
+    return await asyncio.wait_for(llm.complete_text(http, replace(cfg, model=model), *prompt, effort="low"), QUESTION_TIMEOUT)
+
+
+async def write_questions(cfg: llm.AIConfig, desk: str, facts: dict, told: list[dict], count: int, topic: str = "", avoid: list[str] = ()) -> tuple[list[str], bool]:
+    """(questions, whether the editor chose them). Empty when nothing usable came back.
+
+    The main model writes spares, code drops the untrue ones, and the main model reads the rest again as the editor. If the editor
+    turns down too many there's one more round. The quick chat model only writes when the main one gives nothing.
+    avoid: questions an admin already turned down."""
+    checks = {**facts, "stories": told}
+    kept: list[str] = []
+    cut = list(avoid)
+    leftovers: list[str] = []
+    edited = True
     async with httpx.AsyncClient(timeout=QUESTION_TIMEOUT) as http:
-        for model in dict.fromkeys(m for m in order if m):
-            try:
-                raw = await asyncio.wait_for(llm.complete_text(http, replace(cfg, model=model), system, user, effort="low"), QUESTION_TIMEOUT)
-                got = parse_questions(raw, facts, topic, count)
-            except Exception:
-                log.exception("media questions failed (%s)", model)
-                continue
-            best = max(best, got, key=len)
-            if len(best) == count:
+        for _ in range(2):
+            need = count - len(kept)
+            found: list[str] = []
+            for model in dict.fromkeys(m for m in (cfg.model, cfg.chat_model) if m):
+                try:
+                    raw = await _ask_ai(http, cfg, model, question_prompt(desk, facts, told, need + SPARE, topic, kept, cut))
+                    found = parse_questions(raw, checks, topic, need + SPARE, [*kept, *avoid], cut)
+                except Exception:
+                    log.exception("media questions failed (%s)", model)
+                if found:
+                    break
+            if not found:
                 break
-    return best
+            picked = None
+            try:
+                picked = parse_picks(await _ask_ai(http, cfg, cfg.model, editor_prompt(desk, facts, told, found, need, topic, kept)), found, topic, need, kept)
+            except Exception:
+                log.exception("the editor pass on media questions failed")
+            if picked is None:
+                leftovers = found
+                break
+            kept += picked[0]
+            cut += picked[1]
+            if len(kept) >= count:
+                break
+    if len(kept) < count and leftovers:   # nobody edited these, so the admin is told to read them closely
+        edited = False
+        for q in leftovers:
+            if len(kept) < count and not _too_much_paperwork(q, kept, topic):
+                kept.append(q)
+    return kept, edited
+
+
+def review_note(s: dict) -> str:
+    """The post in the channel while a set waits. The player can see it, so it doesn't show the questions."""
+    j, who = journalist(s["desk"]), discord.utils.escape_markdown(s["player"])
+    asker = f"<@{s['by_id']}> " if s.get("by_id") else ""
+    return f"📝 {asker}{j['name']}'s questions for **{who}** are ready. An admin has to press **Review** before {who} gets them."
+
+
+def review_text(s: dict, left_out: set[int] = frozenset()) -> str:
+    """What the admin sees, privately, after pressing Review."""
+    j, who = journalist(s["desk"]), discord.utils.escape_markdown(s["player"])
+    lines = [f"**{j['name']}'s questions for {who}**" + (" (about the team)" if s.get("about") == "team" else ""), ""]
+    lines += [f"~~{i}. {discord.utils.escape_markdown(q)}~~" if i - 1 in left_out else f"{i}. {discord.utils.escape_markdown(q)}" for i, q in enumerate(s["questions"], 1)]
+    lines.append("")
+    if len(s["questions"]) < s.get("count", 0):
+        lines.append(f"Only {len(s['questions'])} were good enough to show you.")
+    if not s.get("edited", True):
+        lines.append("⚠️ The editor pass didn't work this time, so read these closely.")
+    lines.append(f"Only you can see this. **Post them** tags {who} in this channel.")
+    return "\n".join(lines)
 
 
 def post_text(s: dict) -> str:
@@ -151,6 +274,8 @@ def post_text(s: dict) -> str:
     lines = [f"🎙️ **{j['name']}** of {j['column']} has questions for <@{s['player_id']}>", ""]
     lines += [f"{i}. {discord.utils.escape_markdown(q)}" for i, q in enumerate(s["questions"], 1)]
     lines.append("")
+    if s["status"] == "pending":
+        return review_note(s)
     if s["status"] == "replaced":
         return f"🎙️ {j['name']}'s questions for **{discord.utils.escape_markdown(s['player'])}** were replaced by a newer set."
     if s["status"] == "open":
@@ -202,6 +327,51 @@ class WriteView(discord.ui.View):
         await self.media.write_pressed(inter)
 
 
+class ReviewView(discord.ui.View):
+    """On the post in the channel. Works after a restart."""
+
+    def __init__(self, media: "Media"):
+        super().__init__(timeout=None)
+        self.media = media
+
+    @discord.ui.button(label="Review", emoji="📝", style=discord.ButtonStyle.primary, custom_id="media:review")
+    async def review(self, inter: discord.Interaction, _button) -> None:
+        await self.media.open_review(inter)
+
+
+class ReviewPanel(discord.ui.View):
+    """Under the questions, seen only by the admin who pressed Review. If it times out, they press Review again."""
+
+    def __init__(self, media: "Media", mid: int, session: dict):
+        super().__init__(timeout=840)  # Discord stops accepting edits to a private reply after 15 minutes
+        self.media, self.mid, self.s = media, mid, session
+        self.left_out: set[int] = set()
+        if len(session["questions"]) > 1:
+            self.leave_out.options = [discord.SelectOption(label=shorten(f"{i}. {q}", 100), value=str(i - 1)) for i, q in enumerate(session["questions"], 1)]
+            self.leave_out.max_values = len(session["questions"]) - 1
+        else:
+            self.remove_item(self.leave_out)
+
+    @discord.ui.select(placeholder="Leave any out?", min_values=0, options=[discord.SelectOption(label="-")])
+    async def leave_out(self, inter: discord.Interaction, select) -> None:
+        self.left_out = {int(v) for v in select.values}
+        for o in select.options:
+            o.default = o.value in select.values
+        await inter.response.edit_message(content=review_text(self.s, self.left_out), view=self, allowed_mentions=QUIET)
+
+    @discord.ui.button(label="Post them", emoji="✅", style=discord.ButtonStyle.success)
+    async def post(self, inter: discord.Interaction, _button) -> None:
+        await self.media.approve(inter, self.mid, self.s, [q for i, q in enumerate(self.s["questions"]) if i not in self.left_out])
+
+    @discord.ui.button(label="Write new ones", emoji="🔄", style=discord.ButtonStyle.secondary)
+    async def again(self, inter: discord.Interaction, _button) -> None:
+        await self.media.write_again(inter, self.mid, self.s)
+
+    @discord.ui.button(label="Throw away", style=discord.ButtonStyle.danger)
+    async def discard(self, inter: discord.Interaction, _button) -> None:
+        await self.media.discard(inter, self.mid)
+
+
 class Media:
     def __init__(self, agent, league, is_admin, client=None):
         self.agent, self.league, self.is_admin = agent, league, is_admin
@@ -219,7 +389,7 @@ class Media:
         self.sessions = dict(data.get("sessions") or {})
 
     async def _update(self, mid: int, change, retire=()) -> dict | None:
-        """retire: ids of unanswered sets to mark as replaced in the same save.
+        """retire: ids of unanswered or unapproved sets to mark as replaced in the same save.
         Apply change(current session or None) -> new session or None (leave it alone), on freshly read state."""
         async with self.lock:
             for _ in range(2):  # once more if another copy of the bot saved in between
@@ -229,7 +399,7 @@ class Media:
                     return None
                 rows = {**self.sessions, str(mid): new}
                 for old in retire:
-                    if rows.get(old, {}).get("status") == "open":
+                    if rows.get(old, {}).get("status") in ("open", "pending"):
                         rows[old] = {**rows[old], "status": "replaced"}
                 for old in sorted(rows, key=int)[:-KEEP]:
                     rows.pop(old)
@@ -245,9 +415,12 @@ class Media:
         return self.sessions.get(str(mid))
 
     # ---------------- asking ----------------
+    def background(self, tag: str, about: str) -> dict | None:
+        return team_background(self.league, tag) if about == "team" else player_background(self.league, tag)
+
     async def ask(self, channel, user, desk: str | None = None, topic: str = "", count: int = MAX_QUESTIONS,
-                  by: str = "", about: str = "player") -> str:
-        """Write the questions and post them for `user`. Returns "" when they're up, else what went wrong."""
+                  by: str = "", about: str = "player", by_id: int | None = None) -> str:
+        """Write questions for `user` and put them up for an admin to review. Returns "" when they're waiting, else what went wrong."""
         desk = desk or DEFAULT_DESK
         if desk not in journalists.DESKS:
             return "Unknown journalist. Pick " + ", ".join(journalists.DESKS) + "."
@@ -269,22 +442,28 @@ class Media:
         except StateError:
             return STORAGE_DOWN
         topic = clean_answer(topic)[:MAX_TOPIC]
-        facts = team_background(self.league, tag) if about == "team" else player_background(self.league, tag)
+        count = max(1, min(int(count or MAX_QUESTIONS), MAX_QUESTIONS))
+        facts = self.background(tag, about)
         if facts is None:
             return f"{tag} isn't on a team right now, so there's no team to ask about."
-        questions = await write_questions(self.agent.ai, desk, facts, max(1, min(int(count or MAX_QUESTIONS), MAX_QUESTIONS)), topic)
+        questions, edited = await write_questions(self.agent.ai, desk, facts, stories(self.league, facts), count, topic)
         if not questions:
             return "The AI writer didn't come back with usable questions. Nothing was posted, so you can try again."
-        s = {"player": tag, "player_id": user.id, "desk": desk, "questions": questions, "answers": [], "facts": facts,
-             "status": "open", "about": about, "channel_id": getattr(channel, "id", None), "by": by, "asked": discord.utils.utcnow().isoformat()}
+        s = {"player": tag, "player_id": user.id, "desk": desk, "questions": questions, "answers": [], "facts": facts, "topic": topic, "count": count,
+             "edited": edited, "status": "pending", "about": about, "channel_id": getattr(channel, "id", None), "by": by, "by_id": by_id,
+             "asked": discord.utils.utcnow().isoformat()}
+        return await self._put_up(channel, s, ReviewView(self), by_id, "pending")
+
+    async def _put_up(self, channel, s: dict, view, ping: int | None, replaces: str) -> str:
+        """Post a set and save it. Older sets for the same person that are still `replaces` are marked as replaced."""
         try:
-            posted = await channel.send(post_text(s), view=AnswerView(self),
-                                        allowed_mentions=discord.AllowedMentions(users=[discord.Object(id=user.id)], everyone=False, roles=False))
+            posted = await channel.send(post_text(s), view=view, allowed_mentions=discord.AllowedMentions(
+                users=[discord.Object(id=ping)] if ping else False, everyone=False, roles=False))
         except discord.Forbidden:
             return "I don't have permission to post in that channel."
         try:
-            older = [k for k, o in self.sessions.items() if o["status"] == "open" and o["player_id"] == user.id
-                     and o.get("about", o["facts"].get("about", "player")) == about]
+            older = [k for k, o in self.sessions.items() if o["status"] == replaces and o["player_id"] == s["player_id"]
+                     and o.get("about", o["facts"].get("about", "player")) == s["about"]]
             await self._update(posted.id, lambda _old: s, retire=older)
         except StateError:
             try:
@@ -298,6 +477,102 @@ class Media:
             if old["status"] == "replaced":
                 await self._refresh_post(await self._find_post(int(k), old), old)
         return ""
+
+    # ---------------- an admin approves ----------------
+    async def open_review(self, inter: discord.Interaction) -> None:
+        if not self.is_admin(inter.user):
+            await inter.response.send_message("An admin has to read these first.", ephemeral=True)
+            return
+        try:
+            s = await self.session(inter.message.id)
+        except StateError:
+            await inter.response.send_message("I can't reach my notes right now. Try again in a minute.", ephemeral=True)
+            return
+        if s is None or s["status"] != "pending":
+            await inter.response.send_message("These were already handled.", ephemeral=True)
+            return
+        await inter.response.send_message(review_text(s), view=ReviewPanel(self, inter.message.id, s), ephemeral=True, allowed_mentions=QUIET)
+
+    async def _settle(self, mid: int, seen: dict, **changes) -> dict | None:
+        """Change a set that's still waiting and still has the questions this admin read. None when somebody else got there first."""
+        return await self._update(mid, lambda cur: {**cur, **changes} if cur and cur["status"] == "pending" and cur["questions"] == seen["questions"] else None)
+
+    async def _take_down(self, mid: int, s: dict) -> None:
+        note = await self._find_post(mid, s)
+        try:
+            if note is not None:
+                await note.delete()
+        except discord.HTTPException:
+            log.warning("couldn't take down the review note")
+
+    async def approve(self, inter: discord.Interaction, mid: int, seen: dict, questions: list[str]) -> None:
+        async def say(text: str) -> None:
+            await inter.edit_original_response(content=text, view=None, allowed_mentions=QUIET)
+        if not self.is_admin(inter.user):
+            await inter.response.send_message("League admins only.", ephemeral=True)
+            return
+        await inter.response.defer()
+        try:
+            s = await self._settle(mid, seen, status="approved")   # first, so two admins can't both post it
+        except StateError:
+            await say(STORAGE_DOWN)
+            return
+        if s is None:
+            await say(GONE)
+            return
+        problem = "Something went wrong and nothing was posted."
+        try:
+            problem = await self._put_up(inter.channel, {**s, "questions": questions, "status": "open", "approved_by": inter.user.name}, AnswerView(self), s["player_id"], "open")
+        except Exception:
+            log.exception("couldn't post approved media questions")
+        if problem:
+            try:
+                await self._update(mid, lambda cur: {**(cur or s), "status": "pending"})
+                problem += " They're still waiting, so press **Review** to try again."
+            except StateError:
+                log.warning("approved media questions weren't posted and couldn't be put back")
+            await say(problem)
+            return
+        await self._take_down(mid, s)
+        await say(f"Posted. {discord.utils.escape_markdown(s['player'])} has been tagged.")
+
+    async def write_again(self, inter: discord.Interaction, mid: int, seen: dict) -> None:
+        if not self.is_admin(inter.user):
+            await inter.response.send_message("League admins only.", ephemeral=True)
+            return
+        await inter.response.edit_message(content="Writing new ones. This can take a few minutes.", view=None)
+        text, view = "The AI writer didn't come back with new ones. These are still here.\n\n" + review_text(seen), ReviewPanel(self, mid, seen)
+        try:
+            self.league.maybe_refresh()
+            about = seen.get("about") or "player"
+            facts = self.background(seen["player"], about) or seen["facts"]
+            turned_down = [*seen.get("turned_down", []), *seen["questions"]][-20:]
+            questions, edited = await write_questions(self.agent.ai, seen["desk"], facts, stories(self.league, facts), seen.get("count") or MAX_QUESTIONS, seen.get("topic") or "", turned_down)
+            if questions:
+                s = await self._settle(mid, seen, questions=questions, edited=edited, facts=facts, turned_down=turned_down)
+                text, view = (review_text(s), ReviewPanel(self, mid, s)) if s else (GONE, None)
+        except StateError:
+            text = "I couldn't save the new ones, so these are still the ones waiting.\n\n" + review_text(seen)
+        except Exception:
+            log.exception("writing media questions again failed")
+        try:
+            await inter.edit_original_response(content=text, view=view, allowed_mentions=QUIET)
+        except discord.HTTPException:
+            log.warning("the review ran past Discord's time limit; pressing Review again shows the new questions")
+
+    async def discard(self, inter: discord.Interaction, mid: int) -> None:
+        if not self.is_admin(inter.user):
+            await inter.response.send_message("League admins only.", ephemeral=True)
+            return
+        await inter.response.defer()
+        try:
+            s = await self._update(mid, lambda cur: {**cur, "status": "discarded"} if cur and cur["status"] == "pending" else None)
+        except StateError:
+            await inter.edit_original_response(content="I can't reach my notes right now. Try again in a minute.", view=None)
+            return
+        if s:
+            await self._take_down(mid, s)
+        await inter.edit_original_response(content="Thrown away. Nobody was tagged." if s else GONE, view=None)
 
     async def ask_from_chat(self, msg: discord.Message, a: dict) -> str:
         """The media_questions chat tool."""
@@ -320,8 +595,9 @@ class Media:
                     user = None
         if user is None:
             return f"Couldn't find {name or 'that player'}'s Discord account. Ask the admin to @ them in the request."
-        return await self.ask(msg.channel, user, a.get("desk"), str(a.get("topic") or ""), a.get("count") or MAX_QUESTIONS, msg.author.name,
-                              "team" if a.get("about") == "team" else "player")
+        async with msg.channel.typing():   # writing and editing takes a few minutes
+            return await self.ask(msg.channel, user, a.get("desk"), str(a.get("topic") or ""), a.get("count") or MAX_QUESTIONS, msg.author.name,
+                                  "team" if a.get("about") == "team" else "player", msg.author.id)
 
     async def nudge(self, msg: discord.Message) -> bool:
         """Someone typed a reply under the questions instead of pressing Answer. Point them at the button."""
@@ -341,6 +617,8 @@ class Media:
             return
         if s is None:
             await inter.response.send_message("I don't have these questions on file anymore. Ask an admin for new ones.", ephemeral=True)
+        elif s["status"] in ("pending", "approved", "discarded"):
+            await inter.response.send_message("These aren't open for answers.", ephemeral=True)
         elif inter.user.id != s["player_id"]:
             await inter.response.send_message(f"These questions are for <@{s['player_id']}>.", ephemeral=True, allowed_mentions=QUIET)
         elif s["status"] == "replaced":
@@ -406,7 +684,7 @@ class Media:
     async def _refresh_post(self, message, s: dict) -> None:
         if message is None:
             return
-        view = {"open": AnswerView, "answered": WriteView}.get(s["status"])
+        view = {"open": AnswerView, "pending": ReviewView, "answered": WriteView}.get(s["status"])
         try:
             await message.edit(content=post_text(s), view=view(self) if view else None, allowed_mentions=QUIET)
         except discord.HTTPException:
@@ -420,15 +698,14 @@ class Media:
         self.writing.add(mid)
         try:
             s = await self.session(mid)
-            if s is None or s["status"] == "open":
+            if s is None or not s["answers"]:
                 return "There are no saved answers for that post."
             rewrite = s["status"] == "drafted" and s.get("style", 1) < ARTICLE_STYLE and s.get("slug")
             if s["status"] == "drafted" and not rewrite:
                 await self._refresh_post(message, s)
                 return "That column is already written and waiting for approval."
             self.league.maybe_refresh()
-            build = team_background if s["facts"].get("about") == "team" else player_background
-            s = {**s, "facts": build(self.league, s["player"]) or s["facts"]}
+            s = {**s, "facts": self.background(s["player"], s["facts"].get("about") or "player") or s["facts"]}
             facts = packet_for_interview(s, mid, self.league.recording, self.league)
             store = editorial.EditorialStore()
             if rewrite:
@@ -461,6 +738,7 @@ class Media:
 def setup(tree: app_commands.CommandTree, client: discord.Client, guild: discord.Object, asker, league) -> Media:
     media = Media(asker.agent, league, asker.ok, client)
     asker.agent.media = media
+    client.add_view(ReviewView(media))
     client.add_view(AnswerView(media))
     client.add_view(WriteView(media))
 
@@ -477,10 +755,10 @@ def setup(tree: app_commands.CommandTree, client: discord.Client, guild: discord
             return
         await inter.response.defer(ephemeral=True, thinking=True)
         try:
-            problem = await media.ask(inter.channel, player, desk, topic or "", count, inter.user.name, about)
+            problem = await media.ask(inter.channel, player, desk, topic or "", count, inter.user.name, about, inter.user.id)
         except Exception:
             log.exception("/media-questions failed")
             problem = "Something went wrong. The error is in the bot logs."
-        await inter.followup.send(problem or "The questions are up.", ephemeral=True, allowed_mentions=QUIET)
+        await inter.followup.send(problem or "The questions are ready. Press **Review** to read them before the player does.", ephemeral=True, allowed_mentions=QUIET)
 
     return media

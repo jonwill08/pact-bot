@@ -210,12 +210,36 @@ _MOVE_WORDS = {"re-signed": "re-signed", "extension": "extended", "signed": "sig
                "cut": "cut", "option": "picked up the option on"}
 
 
-def deal_terms(row: list) -> str:
-    """A sheet row's terms, saying so when the deal isn't new, so nobody asks about signing it this offseason."""
+def deal_history(row: list, raw: dict | None = None, team: str | None = None) -> str:
+    """"carried" (signed in an earlier season), "option", "re-signed", "back", or "" for a new or unknown deal.
+
+    Rows from the league database have no history, so it comes from the site's posted sheet while the deal is still the same one."""
     terms, note = str(row[2]), str(row[5] if len(row) > 5 else "")
+    if raw and raw.get("contracts_s4_posted"):
+        who = row[1] or row[0]
+        posted = next((r for t in raw["contracts_s4_posted"] if t.get("team") == team for r in t.get("rows") or []
+                       if len(r) > 3 and M.active(r) and (r[1] or r[0]) == who and r[3] == row[3]), None)
+
+        def deals(log):
+            return sum(who in (m.get("who") or []) and str(m.get("type") or "").lower() in ("signed", "re-signed", "extension") for m in log or [])
+        if posted is None or deals(raw.get("transactions")) > deals(raw.get("transactions_posted")):
+            return ""
+        terms, note = str(posted[2]), str(posted[5] if len(posted) > 5 else "")
+    if "exercised" in terms:
+        return "option"
+    if "re-signed" in terms:
+        return "re-signed"
     if re.search(r"\d left\)", terms) or "finished year off" in note:
-        return terms + CARRIED
-    return terms + " · back with the team from last season" if re.match(r"Back on|Signed back", note) else terms
+        return "carried"
+    return "back" if re.match(r"Back on|Signed back", note) else ""
+
+
+def deal_terms(row: list, raw: dict | None = None, team: str | None = None) -> str:
+    """A sheet row's terms, saying so when the deal isn't new, so nobody asks about signing it this offseason."""
+    terms, history = str(row[2]), deal_history(row, raw, team)
+    if history == "re-signed" and "re-signed" not in terms:
+        return terms + " (re-signed)"
+    return terms + {"carried": CARRIED, "back": " · back with the team from last season"}.get(history, "")
 
 
 def plain_move(m: dict) -> str | None:
@@ -288,7 +312,7 @@ def player_background(league, tag: str) -> dict:
     for sheet in league.raw.get("contracts_s4") or []:
         row = next((r for r in sheet.get("rows") or [] if len(r) > 2 and r[1] == tag and M.active(r)), None)
         if row:
-            out["contract"] = {"season": "Season 4", "team": sheet.get("team"), "terms": deal_terms(row)}
+            out["contract"] = {"season": "Season 4", "team": sheet.get("team"), "terms": deal_terms(row, league.raw, sheet.get("team"))}
     if tag in (league.raw.get("hidden") or {}):
         out["note"] = "This player's stats are hidden. Don't ask about or mention any numbers."
         return out
@@ -348,7 +372,7 @@ def team_background(league, tag: str) -> dict | None:
                                         if t.get("team") != team and isinstance(t.get("cap"), int) and isinstance(t.get("used"), int)}}
         rows = [r for r in sheet.get("rows") or [] if len(r) > 2 and M.active(r)]
         out["roster_spots"] = {"players_besides_captain": len(rows), "max": ROSTER_MAX, "open": max(0, ROSTER_MAX - len(rows))}
-        names.update({r[1] or re.sub(r"\s*\(.*?\)", "", str(r[0])): deal_terms(r) for r in rows})
+        names.update({r[1] or re.sub(r"\s*\(.*?\)", "", str(r[0])): deal_terms(r, league.raw, team) for r in rows})
     out["roster"] = []
     for name, terms in names.items():
         row = {"gamertag": name, **({"captain": True} if name == captain else {}), **({"contract": terms} if terms else {})}
@@ -453,6 +477,24 @@ def claim_problem(text: str, background: dict, asked: bool = False) -> str | Non
     return None
 
 
+_LOST_FINAL = re.compile(r"\b(losing|lost|lose|loss|beat (you|your|them)|dropp?(ed|ing))\b")
+_DIRECTION = re.compile(r"\b(more|less|without|fewer)\b")
+
+
+def _senseless(text: str, facts: dict) -> str | None:
+    """True, but not something to ask: a loss on the way to a title, or half of a two-part stat."""
+    low = text.lower()
+    finishes = [str(r.get("finish") or r.get("team_finish") or "") for r in facts.get("results") or facts.get("seasons") or []]
+    if finishes and finishes[-1].lower().startswith("won the title") and re.search(r"\bfinals?\b", low) and _LOST_FINAL.search(low):
+        return "asks the champions about a loss in the Final they won"
+    for s in (facts.get("how_they_play") or {}).get("with_and_without") or []:
+        if s["player"].lower() in low and s["teammate"].lower() in low and not (_DIRECTION.search(low) or _WORSE.search(low) or _BETTER.search(low)):
+            averages = re.findall(r"\d+\.\d", s["fact"])
+            if len({a for a in averages if a in text}) == 1:
+                return "gives half of a with-and-without stat"
+    return None
+
+
 def question_problem(text: str, facts: dict) -> str | None:
     """Why a press question can't be asked, or None when it's fine."""
     low = text.lower()
@@ -465,7 +507,7 @@ def question_problem(text: str, facts: dict) -> str | None:
             return f"off limits: {word}"
     allowed, _ = flatten_allowed(facts)
     loose = [n for n in numbers_in_text(text) if n not in allowed]
-    return f"ungrounded number {loose[0]}" if loose else claim_problem(text, facts)
+    return f"ungrounded number {loose[0]}" if loose else claim_problem(text, facts) or _senseless(text, facts)
 
 
 # Nicknames that are also everyday words. Finding one in an answer doesn't mean the player.
@@ -505,7 +547,7 @@ def person_note(league, tag: str) -> str | None:
         if row["awards"]:
             bits[-1] += f", and won {', '.join(row['awards'])}"
     if deal:
-        terms = deal_terms(deal)
+        terms = deal_terms(deal, raw, sheet)
         if row and sheet not in (teams or [row["team"]]):
             bits.append(f"{tag} is new to {sheet} for Season {league.recording}")
         elif not row:

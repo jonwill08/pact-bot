@@ -1,5 +1,6 @@
 """Player media questions: asking, answering as a non-admin, saving, and drafting the column. No Discord, AI or live data."""
 import asyncio
+import contextlib
 import json
 import re
 from pathlib import Path
@@ -57,8 +58,17 @@ class Agent:
 
 
 class Channel:
+    id = 5
+
     def __init__(self):
         self.sent = []
+
+    @contextlib.asynccontextmanager
+    async def typing(self):
+        yield
+
+    async def fetch_message(self, mid):
+        return next(m for m in self.sent if m.id == mid)
 
     async def send(self, text, view=None, allowed_mentions=None):
         m = SimpleNamespace(id=1000 + len(self.sent), text=text, view=view, mentions=allowed_mentions, edit=AsyncMock(), delete=AsyncMock())
@@ -66,9 +76,9 @@ class Channel:
         return m
 
 
-def inter(who, message):
-    return SimpleNamespace(user=who, message=message, followup=SimpleNamespace(send=AsyncMock()),
-                           response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()))
+def inter(who, message, channel=None):
+    return SimpleNamespace(user=who, message=message, channel=channel, edit_original_response=AsyncMock(), followup=SimpleNamespace(send=AsyncMock()),
+                           response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock(), edit_message=AsyncMock()))
 
 
 def said(mock):
@@ -98,6 +108,8 @@ def ai(monkeypatch):
 
     async def fake(http, cfg, system, prompt, max_tokens=8000, effort=None):
         calls.append((cfg.model, system, prompt))
+        if "You are the editor" in system:
+            return json.dumps({"keep": list(range(1, len(re.findall(r"^\d+\. ", prompt.split("QUESTIONS\n")[1], re.M)) + 1)), "cut": {}})
         if '"questions"' in system:
             return json.dumps({"questions": GOOD_QS})
         who = re.search(r"You interviewed (.+?)\. Write", system)[1]
@@ -142,8 +154,19 @@ def store(monkeypatch):
 
 
 async def ask(m, ch, **kw):
+    """Ask, then have an admin approve the set. Returns the post the player answers."""
     assert await m.ask(ch, PLAYER, **kw) == ""
+    await approve(m, ch)
     return ch.sent[-1]
+
+
+async def approve(m, ch, who=ADMIN, note=None):
+    note = note or ch.sent[-1]
+    m.client = m.client or SimpleNamespace(get_channel=lambda _id: ch)
+    i = inter(who, note, ch)
+    s = await m.session(note.id)
+    await m.approve(i, note.id, s, s["questions"])
+    return i
 
 
 async def answer(m, post, values, who=PLAYER):
@@ -197,27 +220,68 @@ def test_team_questions_use_team_facts(league, ai, store):
         m.agent.found = cap
         msg = SimpleNamespace(guild=object(), channel=ch, author=ADMIN)
         assert await m.ask_from_chat(msg, {"player": "@Mal", "about": "team"}) == ""
-        assert "about Team Algorithm, not about themselves" in ai[0][1] and '"season4_tokens"' in ai[0][2]
-        await answer(m, ch.sent[0], ["We kept the core."], who=cap)
+        assert "about Team Algorithm, not about themselves" in ai[0][1] and "Algorithm" in ai[0][2] and "season4_tokens" not in ai[0][2]
+        await approve(m, ch)
+        await answer(m, ch.sent[-1], ["We kept the core."], who=cap)
         assert store.rows[0]["headline"] == "SLIMEMAL80 isn't backing down"
         assert store.rows[0]["related_teams"] == ["Team Algorithm"]
         await m.ask(ch, cap)
-        assert "not about themselves" not in ai[-1][1]
+        assert "not about themselves" not in ai[-2][1]
     run(go())
 
 
-def test_main_model_steps_in_when_the_quick_one_gives_nothing(monkeypatch):
-    used = []
+TOLD = [{"kind": "finish", "facts": "Algorithm are the defending champions.", "asks": "can they do it again"}]
 
-    async def fake(http, cfg, *a, **k):
-        used.append(cfg.model)
-        return "" if cfg.model == "quick" else json.dumps({"questions": GOOD_QS})
+
+def scripted(monkeypatch, *replies):
+    """The AI gives these replies in order. Returns the (model, system, user) of each call."""
+    calls, left = [], list(replies)
+
+    async def fake(http, cfg, system, user, **k):
+        calls.append((cfg.model, system, user))
+        got = left.pop(0)
+        if isinstance(got, Exception):
+            raise got
+        return got if isinstance(got, str) else json.dumps(got)
     monkeypatch.setattr(llm, "complete_text", fake)
-    assert run(media.write_questions(CFG, "hater", {"player": "X"}, 5)) == GOOD_QS
-    assert used == ["big"]                 # the hater starts on the main model
-    used.clear()
-    assert run(media.write_questions(CFG, "reporter", {"player": "X"}, 5)) == GOOD_QS
-    assert used == ["quick", "big"]
+    return calls
+
+
+def write(count=2, desk="reporter", **kw):
+    return run(media.write_questions(CFG, desk, {"player": "X"}, TOLD, count, **kw))
+
+
+def test_the_editor_picks_and_orders_the_questions(monkeypatch):
+    calls = scripted(monkeypatch, {"questions": GOOD_QS}, {"keep": [4, 2], "cut": {"1": "asked of everybody"}})
+    assert write() == ([GOOD_QS[3], GOOD_QS[1]], True)
+    assert [c[0] for c in calls] == ["big", "big"]             # both passes use the stronger model
+    assert "defending champions" in calls[0][2] and "defending champions" in calls[1][2]
+
+
+def test_a_second_round_fills_what_the_editor_cut(monkeypatch):
+    calls = scripted(monkeypatch, {"questions": GOOD_QS[:3]}, {"keep": [2], "cut": {"1": "asked of everybody", "3": "vague"}},
+                     {"questions": [GOOD_QS[1], *GOOD_QS[3:]]}, {"keep": [2]})
+    assert write() == ([GOOD_QS[1], GOOD_QS[4]], True)
+    assert "asked of everybody" in calls[2][2] and GOOD_QS[1] in calls[2][2].split("ALREADY CHOSEN")[1]
+    # Still short after that: fewer good ones, never a weak one to fill the list.
+    scripted(monkeypatch, {"questions": GOOD_QS[:3]}, {"keep": [2]}, {"questions": GOOD_QS[3:]}, {"keep": []})
+    assert write() == ([GOOD_QS[1]], True)
+
+
+def test_unedited_questions_are_labeled(monkeypatch):
+    for broken in ("not json", RuntimeError("down"), {"keep": [99]}):
+        scripted(monkeypatch, {"questions": GOOD_QS}, broken)
+        assert write() == (GOOD_QS[:2], False)
+    s = {"desk": "reporter", "player": "X", "questions": GOOD_QS[:2], "count": 5, "edited": False}
+    assert "read these closely" in media.review_text(s) and "Only 2 were good enough" in media.review_text(s)
+    assert "closely" not in media.review_text({**s, "edited": True})
+
+
+def test_the_quick_model_only_steps_in_when_the_main_one_gives_nothing(monkeypatch):
+    calls = scripted(monkeypatch, "", {"questions": GOOD_QS}, {"keep": [1, 2]})
+    assert write() == (GOOD_QS[:2], True) and [c[0] for c in calls] == ["big", "quick", "big"]
+    scripted(monkeypatch, "", "")
+    assert write() == ([], True)
 
 
 def test_post_pings_only_the_player_and_saves(league, ai):
@@ -228,6 +292,87 @@ def test_post_pings_only_the_player_and_saves(league, ai):
     saved = m.agent.state.files["media.json"][0]["sessions"][str(post.id)]
     assert saved["player"] == "JohnnyNoHands" and saved["status"] == "open"
     assert ai[0][0] == "big" and "the repeat" in ai[0][2]
+
+
+def test_nobody_is_pinged_before_an_admin_approves(league, ai):
+    async def go():
+        m, ch = make(league), Channel()
+        assert await m.ask(ch, PLAYER, by="boss", by_id=1) == ""
+        note = ch.sent[0]
+        assert "<@7>" not in note.text and not any(q in note.text for q in GOOD_QS)      # the player can see this post
+        assert [u.id for u in note.mentions.users] == [1] and note.view.children[0].custom_id == "media:review"
+        for who in (PLAYER, OTHER):
+            i = inter(who, note, ch)
+            await m.open_review(i)
+            assert "admin" in said(i.response.send_message) and "view" not in i.response.send_message.call_args.kwargs
+            await m.approve(i, note.id, m.sessions[str(note.id)], GOOD_QS)
+            await m.discard(i, note.id)
+            await m.write_again(i, note.id, m.sessions[str(note.id)])
+        i = inter(PLAYER, note, ch)
+        await m.open_form(i)
+        i.response.send_modal.assert_not_awaited()
+        assert len(ch.sent) == 1 and m.sessions[str(note.id)]["status"] == "pending"
+
+        fresh = make(league, m.agent.state)   # the button still works after a restart
+        fresh.client = SimpleNamespace(get_channel=lambda _id: ch)
+        i = inter(ADMIN, note, ch)
+        await fresh.open_review(i)
+        shown = i.response.send_message.call_args
+        assert all(q in shown.args[0] for q in GOOD_QS) and shown.kwargs["ephemeral"] is True
+        panel = shown.kwargs["view"]
+        assert [o.value for o in panel.leave_out.options] == list("01234")
+        panel.to_components()
+        i = inter(ADMIN, None, ch)
+        panel.leave_out._values = ["1"]
+        await panel.leave_out.callback(i)
+        assert "~~2." in i.response.edit_message.call_args.kwargs["content"]
+        await panel.post.callback(i)
+        post = ch.sent[1]
+        assert "<@7>" in post.text and GOOD_QS[1] not in post.text and [u.id for u in post.mentions.users] == [7]
+        assert fresh.sessions[str(post.id)]["status"] == "open" and fresh.sessions[str(post.id)]["approved_by"] == "boss"
+        note.delete.assert_awaited()
+        assert "has been tagged" in i.edit_original_response.call_args.kwargs["content"]
+        await panel.post.callback(i)          # a second press posts nothing
+        assert len(ch.sent) == 2 and "already handled" in i.edit_original_response.call_args.kwargs["content"]
+    run(go())
+
+
+def test_an_admin_can_get_new_ones_or_throw_them_away(league, ai, monkeypatch):
+    async def go():
+        m, ch = make(league), Channel()
+        m.client = SimpleNamespace(get_channel=lambda _id: ch)
+        await m.ask(ch, PLAYER, topic="the repeat", count=2)
+        note, first = ch.sent[0], m.sessions[str(ch.sent[0].id)]
+        fresh = ["Who has your back when it gets loud?", "Which rival do you respect most?"]
+        calls = scripted(monkeypatch, {"questions": [GOOD_QS[0], *fresh]}, {"keep": [1, 2]})
+        i = inter(ADMIN, None, ch)
+        await m.write_again(i, note.id, first)
+        assert m.sessions[str(note.id)]["questions"] == fresh and fresh[0] in i.edit_original_response.call_args.kwargs["content"]
+        assert GOOD_QS[0] in calls[0][2].split("TURNED DOWN")[1] and "the repeat" in calls[0][2]
+        i = inter(ADMIN, None, ch)
+        await m.approve(i, note.id, first, first["questions"])       # a panel opened before the rewrite
+        assert len(ch.sent) == 1 and "changed" in i.edit_original_response.call_args.kwargs["content"]
+        scripted(monkeypatch, "", "")
+        await m.write_again(i, note.id, m.sessions[str(note.id)])
+        assert "still here" in i.edit_original_response.call_args.kwargs["content"] and m.sessions[str(note.id)]["questions"] == fresh
+        await m.discard(i, note.id)
+        note.delete.assert_awaited()
+        assert m.sessions[str(note.id)]["status"] == "discarded" and len(ch.sent) == 1
+    run(go())
+
+
+def test_a_failed_post_leaves_the_set_waiting(league, ai):
+    async def go():
+        m, ch = make(league), Channel()
+        await m.ask(ch, PLAYER)
+        send, ch.send = ch.send, AsyncMock(side_effect=discord.Forbidden(SimpleNamespace(status=403, reason="no"), "no"))
+        i = await approve(m, ch)
+        assert "permission" in i.edit_original_response.call_args.kwargs["content"]
+        assert m.sessions[str(ch.sent[0].id)]["status"] == "pending"
+        ch.send = send
+        await approve(m, ch)
+        assert len(ch.sent) == 2 and "<@7>" in ch.sent[1].text
+    run(go())
 
 
 def test_nothing_is_posted_when_it_cannot_work(league, ai, monkeypatch):
@@ -300,7 +445,9 @@ CHAMPS = {"about": "team", "player": "SLIMEMAL80", "team": "Team Algorithm", "ro
     "Why extend a wing to two years on this squad?", "Where did the other 6 tokens go?", "Why is the cap so tight?",
     # and these came from Tess the same day
     "Why did you guarantee VenmoNote a starting spot in the new contracts?", "How does rkwilli35_ 3-year extension change the plan?",
-    "After using 9 of 13 tokens what is the plan for the final 4 before the deadline?"])
+    "After using 9 of 13 tokens what is the plan for the final 4 before the deadline?",
+    # Reed's set for the champions: true, but not something to ask them
+    "How do you beat Team Vee after losing Finals Game 1 46-71?", "Vee beat you 71-46 in Final G1, so was the title luck?"])
 def test_false_claims_are_dropped(bad):
     assert question_problem(bad, {**CHAMPS, "extra": "1 6"})
 
@@ -309,7 +456,6 @@ def test_false_claims_are_dropped(bad):
     "How does that 9 out of 13 token spend shape the Season 4 roster?",
     "You have four tokens left, so who are you scared to pay?",
     "Tre has 7 tokens left, so why should you feel safe?",
-    "Vee beat you 71-46 in Final G1, so was the title luck?",
     "What convinced you to bring Freak_unapologetically back on the one-year deal?",
     "Why does VenmoNote have a guaranteed starting spot?",
     "Who carries you when nobody lets B Evans 4 shoot?"])
@@ -333,6 +479,7 @@ HOW = {"about": "team", "player": "SLIMEMAL80", "team": "Team Algorithm", "role"
 
 @pytest.mark.parametrize("text,ok", [
     ("VenmoNote dropped to 12.8 points when B Evans 4 played, so do they still share the floor?", True),
+    ("How do you pair VenmoNote with B Evans 4 given 12.8 points in 16 games?", False),    # half the stat
     ("VenmoNote was better without B Evans 4, so who sits?", True),
     ("rkwilli35_ was better with B Evans 4, so do they start together?", True),
     ("Will rkwilli35_ and B Evans 4 share the floor?", True),
@@ -367,11 +514,10 @@ def test_with_and_without_needs_enough_games(league):
 
 def test_only_one_question_is_about_contracts():
     qs = ["Who takes the last shot?", "Why sign him for two years?", "What is the plan for those tokens?", "Who shares the floor with you?"]
-    raw = json.dumps({"questions": qs})
-    assert media.parse_questions(raw, {"player": "X"}, "", 5) == [qs[0], qs[1], qs[3]]
-    assert media.parse_questions(raw, {"player": "X"}, "his contract", 5) == qs   # unless that's what the admin asked for
-    for desk in ("reporter", "hater"):
-        assert "At most one is about contracts" in media.question_prompt(desk, HOW, 5)[0]
+    everything = json.dumps({"keep": [1, 2, 3, 4]})
+    assert media.parse_picks(everything, qs, "", 5)[0] == [qs[0], qs[1], qs[3]]
+    assert media.parse_picks(everything, qs, "", 5, kept=["What does that contract say?"])[0] == [qs[0], qs[3]]
+    assert media.parse_picks(everything, qs, "his contract", 5)[0] == qs   # unless that's what the admin asked for
 
 
 def test_season_finish_is_spelled_out(league):
@@ -380,17 +526,20 @@ def test_season_finish_is_spelled_out(league):
     assert season_outcome(d, "A") == "WON THE TITLE, beating B 2-1 in the Final"
     assert season_outcome(d, "B") == "lost to A 2-1 in the Final"
     assert season_outcome(d, "C") == "played no playoff games"
-    assert "Champions didn't fail" in media.question_prompt("hater", CHAMPS, 5)[0]
-    assert "Champions didn't fail" not in media.question_prompt("reporter", CHAMPS, 5)[0]
+    for desk in ("reporter", "hater", "insider", "analyst", "historian"):
+        assert "Champions didn't fail" in media.question_prompt(desk, CHAMPS, TOLD, 5)[0]
+        assert "Champions didn't fail" in media.editor_prompt(desk, CHAMPS, TOLD, GOOD_QS, 5)[0]
 
 
 def test_new_set_replaces_the_unanswered_one(league, ai, store):
     async def go():
         m, ch = make(league), Channel()
         old = await ask(m, ch)
-        ch.id, ch.fetch_message = 5, AsyncMock(return_value=old)
-        m.client = SimpleNamespace(get_channel=lambda _id: ch)
+        await m.ask(ch, PLAYER)
+        first = ch.sent[-1]
+        assert m.sessions[str(old.id)]["status"] == "open"          # the player keeps the old set until the new one is approved
         new = await ask(m, ch)
+        assert m.sessions[str(first.id)]["status"] == "replaced"    # an unapproved set gives way to a newer one
         assert m.sessions[str(old.id)]["status"] == "replaced" and m.sessions[str(new.id)]["status"] == "open"
         assert "replaced by a newer set" in old.edit.call_args.kwargs["content"] and old.edit.call_args.kwargs["view"] is None
         i = inter(PLAYER, old)
@@ -526,6 +675,7 @@ def test_two_players_saving_at_once_both_survive(league, ai, store):
         m, ch = make(league), Channel()
         a = await ask(m, ch)
         assert await m.ask(ch, OTHER) == ""
+        await approve(m, ch)
         b = ch.sent[-1]
         await asyncio.gather(answer(m, a, ["one"]), answer(m, b, ["two"], who=OTHER))
         saved = m.agent.state.files["media.json"][0]["sessions"]
@@ -717,7 +867,7 @@ def test_slash_command_and_buttons_register_and_check_admin(league, ai):
         asker = SimpleNamespace(agent=Agent(league), ok=lambda u: u.admin)
         m = media.setup(tree, client, guild, asker, league)
         assert asker.agent.media is m
-        assert {c.custom_id for v in client.persistent_views for c in v.children} == {"media:answer", "media:write"}
+        assert {c.custom_id for v in client.persistent_views for c in v.children} == {"media:answer", "media:write", "media:review"}
         cmd = tree.get_command("media-questions", guild=guild)
         cmd.to_dict(tree)
         ch = Channel()
@@ -728,7 +878,7 @@ def test_slash_command_and_buttons_register_and_check_admin(league, ai):
         i = inter(ADMIN, None)
         i.channel = ch
         await cmd.callback(i, PLAYER, None, "hater", 5)
-        assert "questions are up" in said(i.followup.send) and "Dax" in ch.sent[0].text
+        assert "questions are ready" in said(i.followup.send) and "Dax" in ch.sent[0].text
     run(go())
 
 
