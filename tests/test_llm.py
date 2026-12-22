@@ -69,7 +69,7 @@ def test_every_real_tool_survives_xai_normalisation():
 # ---------------- request/response through Agent._call ----------------
 
 def make_agent(monkeypatch, handler, **env):
-    for k in ("XAI_API_KEY", "ANTHROPIC_API_KEY", "AI_PROVIDER", "XAI_MODEL", "ANTHROPIC_MODEL"):
+    for k in ("XAI_API_KEY", "ANTHROPIC_API_KEY", "AI_PROVIDER", "XAI_MODEL", "XAI_CHAT_MODEL", "ANTHROPIC_MODEL"):
         monkeypatch.delenv(k, raising=False)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
@@ -269,7 +269,7 @@ def test_a_refused_key_is_logged_with_the_reason_but_not_the_key(caplog):
     async def run():
         reply = httpx.Response(404, json={"error": "No access to grok-4.7 for key xai-sec***123 (xai-secret123)"})
         async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: reply)) as http:
-            return await llm.post_with_retry(http, cfg, {})
+            return await llm.post_with_retry(http, cfg, {"model": cfg.model})
     with caplog.at_level("WARNING", logger="pactbot.llm"):
         r = asyncio.run(run())
     assert "404 for model grok-4.7" in caplog.text and "No access to grok-4.7" in caplog.text
@@ -277,3 +277,55 @@ def test_a_refused_key_is_logged_with_the_reason_but_not_the_key(caplog):
     request = httpx.Request("POST", llm.XAI_URL)
     assert llm.refused_access(httpx.HTTPStatusError("x", request=request, response=r))
     assert not llm.refused_access(httpx.ReadTimeout("slow"))
+
+
+def _rounds(monkeypatch, messages, reply, **env):
+    """Run one chat round; returns (models asked in order, body used, whether chat may stay on the quick model)."""
+    asked = []
+
+    def handler(req):
+        asked.append(json.loads(req.content)["model"])
+        return reply(asked[-1])
+    ag, client = make_agent(monkeypatch, handler, **{"XAI_API_KEY": "xk", **env})
+
+    async def go():
+        async with client:
+            return await ag._next(client, [], messages, 100, True)
+    body, quick = run(go())
+    return asked, body, quick
+
+
+TEXT = [{"role": "user", "content": [{"type": "text", "text": "who leads"}]}]
+FAST, MAIN = llm.DEFAULT_XAI_CHAT_MODEL, llm.DEFAULT_XAI_MODEL
+
+
+def _says(*tools):
+    return httpx.Response(200, json={"content": [{"type": "tool_use", "id": "1", "name": t, "input": {}} for t in tools]})
+
+
+def test_plain_chat_and_lookups_use_the_quick_model(monkeypatch):
+    asked, _, quick = _rounds(monkeypatch, TEXT, lambda m: _says("leaders"))
+    assert asked == [FAST] and quick
+
+
+def test_screenshots_go_straight_to_the_main_model(monkeypatch):
+    shot = [{"role": "user", "content": [{"type": "image", "source": {"type": "url", "url": "https://cdn.example/a.png"}}]}]
+    asked, _, quick = _rounds(monkeypatch, shot, lambda m: _says())
+    assert asked == [MAIN] and not quick
+
+
+def test_a_league_change_is_redone_by_the_main_model(monkeypatch):
+    for tool in {*Agent.ADMIN_TOOLS, *Agent.MOVE_TOOLS}:
+        asked, body, quick = _rounds(monkeypatch, TEXT, lambda m: _says(tool) if m == FAST else _says("leaders"))
+        assert asked == [FAST, MAIN] and not quick
+        assert body["content"][0]["name"] == "leaders"
+
+
+def test_a_refused_quick_model_falls_back(monkeypatch):
+    asked, _, quick = _rounds(monkeypatch, TEXT, lambda m: httpx.Response(404, json={}) if m == FAST else _says())
+    assert asked == [FAST, MAIN] and not quick
+
+
+def test_one_model_for_everything_when_set_the_same(monkeypatch):
+    asked, _, _ = _rounds(monkeypatch, TEXT, lambda m: _says(), XAI_CHAT_MODEL=MAIN)
+    assert asked == [MAIN]

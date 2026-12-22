@@ -1388,10 +1388,11 @@ class Agent:
                                              "sources": [(x.channel.id, x.id) for x in turn.sources]})
         return ""
 
-    async def _call(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int = 4000) -> httpx.Response:
+    async def _call(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int = 4000,
+                    model: str | None = None) -> httpx.Response:
         async def post():
             return await llm.post_with_retry(http, self.ai, {
-                "model": self.model, "max_tokens": max_tokens, "system": self.system(),
+                "model": model or self.model, "max_tokens": max_tokens, "system": self.system(),
                 "tools": self.ai.tools(tools), "messages": messages})
         r = await post()
         if r.status_code == 400:
@@ -1405,6 +1406,24 @@ class Agent:
                 r = await post()
         r.raise_for_status()
         return r
+
+    async def _next(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int, quick: bool) -> tuple[dict, bool]:
+        """One round of the conversation, and whether the next round may still use the quicker chat model.
+
+        Screenshots and anything that proposes a league change always go to the main model. If the quicker model
+        reaches for one of those tools, its answer is thrown away before it runs and the main model does the round."""
+        quick = quick and bool(self.ai.chat_model) and self.ai.chat_model != self.model and not llm.has_images(messages)
+        if quick:
+            try:
+                body = (await self._call(http, tools, messages, max_tokens, self.ai.chat_model)).json()
+                used = {b.get("name") for b in body.get("content") or [] if isinstance(b, dict) and b.get("type") == "tool_use"}
+                if not used & (set(self.ADMIN_TOOLS) | set(self.MOVE_TOOLS)):
+                    return body, True
+            except httpx.HTTPStatusError as e:
+                if not llm.refused_access(e):
+                    raise
+                log.warning("chat model %s was refused; using %s", self.ai.chat_model, self.model)
+        return (await self._call(http, tools, messages, max_tokens)).json(), False
 
     async def answer(self, msg: discord.Message, history: list[dict], question: str, admin: bool = True) -> str:
         # Keep notes and league data fresh (site changes land within ~5 minutes, no restart needed).
@@ -1444,11 +1463,11 @@ class Agent:
         from zoneinfo import ZoneInfo
         tz = ZoneInfo("America/New_York")
         final = ""
+        quick = True
         rounds = 16 if len(imgs) > 4 else 10
         async with httpx.AsyncClient(timeout=180) as http:
             for _ in range(rounds):
-                r = await self._call(http, tools, messages, max_tokens=8000 if len(imgs) > 4 else 4000)
-                body = r.json()
+                body, quick = await self._next(http, tools, messages, 8000 if len(imgs) > 4 else 4000, quick)
                 blocks = self._clean_blocks(body.get("content", []))
                 messages.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "(no text)"}]})
                 final = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()

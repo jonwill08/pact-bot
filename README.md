@@ -127,7 +127,8 @@ Extra environment variables:
 | Variable | What it is |
 |---|---|
 | `XAI_API_KEY` | API key from console.x.ai. Setting it turns the bot on with Grok |
-| `XAI_MODEL` | Optional, default `grok-4.7` (must support tool calling and image input) |
+| `XAI_MODEL` | Optional, default `grok-4.7` (must support tool calling and image input). Used for screenshots, transactions, columns and anything that proposes a league change |
+| `XAI_CHAT_MODEL` | Optional, default `grok-4.20-0309-non-reasoning`. Quicker model for plain @mention chat. The same `XAI_API_KEY` must be allowed to use both models; if this one is refused, chat falls back to `XAI_MODEL` |
 | `AI_PROVIDER` | Optional: `xai` or `anthropic`. Default is `xai` when `XAI_API_KEY` is set. **Set `anthropic` to roll back to Claude** |
 | `ANTHROPIC_API_KEY` | Only for the Claude path (AI_PROVIDER=anthropic), from console.anthropic.com |
 | `ALLOWED_USERNAMES` | Comma-separated Discord usernames allowed to tag the bot (e.g. `cassiusclayed,cutcarter`) |
