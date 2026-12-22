@@ -11,7 +11,7 @@ from discord import app_commands
 
 from pactbot import editorial, llm, media
 from pactbot.data import League
-from pactbot.editorial_facts import CARRIED, PICKUP, packet_for_interview, player_background, prompt_for, question_problem, team_background, validate_article
+from pactbot.editorial_facts import CARRIED, packet_for_interview, player_background, prompt_for, question_problem, team_background, validate_article
 from pactbot.identity import Identity
 from pactbot.postgres_state import PostgresState
 from pactbot.state import StateError
@@ -306,7 +306,7 @@ def test_an_answer_survives_a_loose_word_in_its_question():
 
 
 HOW = {"about": "team", "player": "SLIMEMAL80", "team": "Team Algorithm", "role": "captain",
-       "roster": [{"gamertag": "Freak_unapologetically", "contract": "1 yr · signed Dec 17" + PICKUP},
+       "roster": [{"gamertag": "Freak_unapologetically", "contract": "1 yr · signed Dec 17 · back with the team from last season"},
                   *({"gamertag": n} for n in ("rkwilli35_", "VenmoNote", "B Evans 4", "JohnnyNoHands"))],
        "how_they_play": {"with_and_without": [
            {"player": "rkwilli35_", "teammate": "B Evans 4", "better": "with", "fact": "14.4 in 16 games, 10.8 in 5"},
@@ -321,7 +321,7 @@ HOW = {"about": "team", "player": "SLIMEMAL80", "team": "Team Algorithm", "role"
     ("rkwilli35_ was worse when B Evans 4 played, so will they share the floor?", False),   # the box scores say the opposite
     ("VenmoNote was worse without B Evans 4, so who helps?", False),
     ("JohnnyNoHands was better with VenmoNote, so why split them?", False),
-    ("What convinced you to bring Freak_unapologetically back?", False),                     # a pickup, not a re-signing
+    ("What convinced you to bring Freak_unapologetically back?", True),
     ("What does Freak_unapologetically add on the floor?", True)])
 def test_claims_about_teammates_match_the_box_scores(text, ok):
     assert (question_problem(text, HOW) is None) is ok

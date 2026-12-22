@@ -193,7 +193,6 @@ def game_result(game: dict, team: str) -> str:
 
 
 CARRIED = " · signed in an earlier season, not a new deal or an extension"
-PICKUP = " · free-agent pickup, not a re-signing"
 MIN_SPLIT = 5   # games on each side before a with-and-without gap means anything; a season is about 14
 MIN_GAP = 3     # points a game
 
@@ -216,7 +215,7 @@ def deal_terms(row: list) -> str:
     terms, note = str(row[2]), str(row[5] if len(row) > 5 else "")
     if re.search(r"\d left\)", terms) or "finished year off" in note:
         return terms + CARRIED
-    return terms + PICKUP if re.search(r"\bsigned [A-Z][a-z]{2} \d", terms) else terms
+    return terms + " · back with the team from last season" if re.match(r"Back on|Signed back", note) else terms
 
 
 def plain_move(m: dict) -> str | None:
@@ -426,8 +425,6 @@ def claim_problem(text: str, background: dict, asked: bool = False) -> str | Non
             continue
         if CARRIED in str(terms) and re.search(r"\b(extension|extend\w*|re-?sign\w*|new (deal|contract)s?)\b", low):
             return f"calls {name}'s old deal new"
-        if PICKUP in str(terms) and re.search(r"\b(extension|extend\w*|re-?sign\w*|back)\b", low):
-            return f"calls {name}'s pickup a re-signing"
     problem = _split_problem(text, background)
     if problem:
         return problem
