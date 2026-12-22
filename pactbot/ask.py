@@ -14,7 +14,7 @@ from datetime import date
 import discord
 import httpx
 
-from . import channels
+from . import channels, llm
 from .data import League
 
 log = logging.getLogger("pactbot.ask")
@@ -214,6 +214,9 @@ class Asker:
         except Exception as e:  # keep the bot alive on any API problem
             log.exception("%s API call failed", self.agent.ai.name)
             text = f"Couldn't reach {self.agent.ai.name} right now ({type(e).__name__}). Try again in a minute."
+            if llm.refused_access(e):
+                text = (f"{self.agent.ai.name} turned down my API key or model ({self.agent.ai.model}), so trying again won't help. "
+                        "An admin needs to check the key and the models it's allowed to use.")
         if not text:
             return  # nothing more to say (e.g. a proposal was already posted)
         try:

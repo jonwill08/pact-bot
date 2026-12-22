@@ -5,6 +5,8 @@ image blocks are shared. xAI serves that API at https://api.x.ai/v1/messages (to
 
   AI_PROVIDER=xai | anthropic     default: xai when XAI_API_KEY is set, otherwise anthropic
   XAI_API_KEY, XAI_MODEL          default model grok-4.7
+  XAI_CHAT_MODEL                  quicker model for plain @mention chat, default grok-4.20-0309-non-reasoning.
+                                  Set it to the same value as XAI_MODEL to use one model for everything.
   ANTHROPIC_API_KEY, ANTHROPIC_MODEL   default claude-sonnet-5-5 (the rollback path)
 """
 from __future__ import annotations
@@ -13,6 +15,7 @@ import asyncio
 import base64
 import logging
 import os
+import re
 from dataclasses import dataclass
 
 import httpx
@@ -22,6 +25,7 @@ log = logging.getLogger("pactbot.llm")
 XAI_URL = "https://api.x.ai/v1/messages"
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 DEFAULT_XAI_MODEL = "grok-4.7"
+DEFAULT_XAI_CHAT_MODEL = "grok-4.20-0309-non-reasoning"
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
 
 RETRY_STATUSES = {429, 500, 502, 503, 504, 529}
@@ -36,6 +40,7 @@ class AIConfig:
     model: str
     url: str
     name: str      # what to call it in user-facing errors
+    chat_model: str = ""  # quicker model for plain chat; empty means use model
 
     @property
     def enabled(self) -> bool:
@@ -70,9 +75,22 @@ def load_config(env=None) -> AIConfig:
     if want not in ("xai", "grok", "anthropic", "claude"):
         want = "xai" if xai_key else "anthropic"
     if want in ("xai", "grok"):
-        return AIConfig("xai", xai_key, (env.get("XAI_MODEL") or "").strip() or DEFAULT_XAI_MODEL, XAI_URL, "Grok")
+        return AIConfig("xai", xai_key, (env.get("XAI_MODEL") or "").strip() or DEFAULT_XAI_MODEL, XAI_URL, "Grok",
+                        (env.get("XAI_CHAT_MODEL") or "").strip() or DEFAULT_XAI_CHAT_MODEL)
     return AIConfig("anthropic", (env.get("ANTHROPIC_API_KEY") or "").strip(),
                     (env.get("ANTHROPIC_MODEL") or "").strip() or DEFAULT_ANTHROPIC_MODEL, ANTHROPIC_URL, "Claude")
+
+
+def _reason(r: httpx.Response, cfg: AIConfig) -> str:
+    """The provider's own words for a refusal, without the key (some providers quote part of it back)."""
+    text = r.text.replace(cfg.key, "[key]") if cfg.key else r.text
+    return re.sub(r"\b(xai|sk)-[\w*.\-]+", "[key]", text)[:500]
+
+
+def refused_access(e: Exception) -> bool:
+    """True when the provider turned down the key or the model, which trying again won't fix."""
+    return (isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403, 404)
+            and str(e.request.url) in (XAI_URL, ANTHROPIC_URL))
 
 
 async def post_with_retry(http: httpx.AsyncClient, cfg: AIConfig, body: dict) -> httpx.Response:
@@ -88,6 +106,8 @@ async def post_with_retry(http: httpx.AsyncClient, cfg: AIConfig, body: dict) ->
             await asyncio.sleep(RETRY_DELAYS[attempt])
             continue
         if r.status_code not in RETRY_STATUSES or attempt >= len(RETRY_DELAYS):
+            if r.status_code >= 400:
+                log.warning("%s API %s for model %s: %s", cfg.name, r.status_code, body.get("model"), _reason(r, cfg))
             return r
         wait = RETRY_DELAYS[attempt]
         try:
@@ -97,6 +117,10 @@ async def post_with_retry(http: httpx.AsyncClient, cfg: AIConfig, body: dict) ->
         log.warning("%s API %s, retrying in %.0fs", cfg.name, r.status_code, wait)
         await asyncio.sleep(wait)
     return r
+
+
+def has_images(messages: list) -> bool:
+    return next(_image_blocks(messages), None) is not None
 
 
 def _image_blocks(messages: list):

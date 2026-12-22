@@ -47,8 +47,9 @@ async def run() -> None:
     from . import link_requests
     link_requests.setup(tree, guild, asker, league)
     if asker.enabled:
-        log.info("@mention answers on (admins only), %d admin(s), %s model %s",
-                 len(asker.allowed) + len(asker.allowed_names), asker.agent.ai.provider, asker.model)
+        log.info("@mention answers on (admins only), %d admin(s), %s model %s, chat model %s",
+                 len(asker.allowed) + len(asker.allowed_names), asker.agent.ai.provider, asker.model,
+                 asker.agent.ai.chat_model or asker.model)
     else:
         log.info("@mention answers off (set XAI_API_KEY (or ANTHROPIC_API_KEY with AI_PROVIDER=anthropic) and ALLOWED_USERNAMES or ALLOWED_USER_IDS to turn on)")
 
