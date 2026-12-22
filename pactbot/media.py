@@ -17,7 +17,7 @@ import httpx
 from discord import app_commands
 
 from . import editorial, journalists, llm
-from .editorial_facts import FORBIDDEN_HINTS, HATER_OFF_LIMITS, packet_for_interview, player_background, question_problem
+from .editorial_facts import FORBIDDEN_HINTS, HATER_OFF_LIMITS, packet_for_interview, player_background, question_problem, team_background
 from .identity import norm
 from .journalists import journalist
 from .state import StateError
@@ -64,6 +64,12 @@ def shorten(text: str, n: int) -> str:
 
 def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tuple[str, str]:
     j = journalist(desk)
+    if facts.get("about") == "team":
+        focus = (f"- Ask {facts['player']} about {facts['team']}, not about themselves: the roster, the moves, the contracts, the results and what comes next. "
+                 "Never ask about their own stats, awards or contract. "
+                 + ("They are the captain, so hold them to account for how the team was built.\n" if facts["role"] == "captain" else "They are a player on the team, not the captain.\n"))
+    else:
+        focus = "- Make each one about this player: their numbers, awards, team, contract or last game. Nothing you could ask anybody.\n"
     system = (
         f"{j['voice']}\n\n"
         "THE JOB\n"
@@ -71,7 +77,7 @@ def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tupl
         "Return JSON only: {\"questions\": [\"...\"]}.\n\n"
         "HOW TO ASK\n"
         "- One question each, at most 15 words, ending in a question mark. Talk to the player as you.\n"
-        "- Make each one about this player: their numbers, awards, team, contract or last game. Nothing you could ask anybody.\n"
+        f"{focus}"
         "- Ask things that can't be answered yes or no. Cover different ground each time and save the toughest for last.\n\n"
         "RULES (a question that breaks one is thrown away)\n"
         "- Every number and every claim must come from FACTS or TOPIC. Don't invent events, quotes, beef or feelings.\n"
@@ -207,7 +213,7 @@ class Media:
 
     # ---------------- asking ----------------
     async def ask(self, channel, user, desk: str | None = None, topic: str = "", count: int = MAX_QUESTIONS,
-                  by: str = "") -> str:
+                  by: str = "", about: str = "player") -> str:
         """Write the questions and post them for `user`. Returns "" when they're up, else what went wrong."""
         desk = desk or DEFAULT_DESK
         if desk not in journalists.DESKS:
@@ -230,7 +236,9 @@ class Media:
         except StateError:
             return STORAGE_DOWN
         topic = clean_answer(topic)[:MAX_TOPIC]
-        facts = player_background(self.league, tag)
+        facts = team_background(self.league, tag) if about == "team" else player_background(self.league, tag)
+        if facts is None:
+            return f"{tag} isn't on a team right now, so there's no team to ask about."
         questions = await write_questions(self.agent.ai, desk, facts, max(1, min(int(count or MAX_QUESTIONS), MAX_QUESTIONS)), topic)
         if not questions:
             return "The AI writer didn't come back with usable questions. Nothing was posted, so you can try again."
@@ -272,7 +280,8 @@ class Media:
                     user = None
         if user is None:
             return f"Couldn't find {name or 'that player'}'s Discord account. Ask the admin to @ them in the request."
-        return await self.ask(msg.channel, user, a.get("desk"), str(a.get("topic") or ""), a.get("count") or MAX_QUESTIONS, msg.author.name)
+        return await self.ask(msg.channel, user, a.get("desk"), str(a.get("topic") or ""), a.get("count") or MAX_QUESTIONS, msg.author.name,
+                              "team" if a.get("about") == "team" else "player")
 
     async def nudge(self, msg: discord.Message) -> bool:
         """Someone typed a reply under the questions instead of pressing Answer. Point them at the button."""
@@ -378,16 +387,18 @@ def setup(tree: app_commands.CommandTree, client: discord.Client, guild: discord
 
     @tree.command(name="media-questions", description="Ask a player press conference questions they can answer here (admin)", guild=guild)
     @app_commands.describe(player="Who has to answer", topic="Optional: what to ask about",
+                           about="Ask about the player (default) or their team",
                            desk="Who asks (default Tess Harlan)", count="How many questions, 1 to 5 (default 5)")
-    @app_commands.choices(desk=[app_commands.Choice(name=f"{j['name']} ({j['title']})", value=j["desk"]) for j in journalists.JOURNALISTS])
+    @app_commands.choices(about=[app_commands.Choice(name="The player", value="player"), app_commands.Choice(name="Their team", value="team")],
+                          desk=[app_commands.Choice(name=f"{j['name']} ({j['title']})", value=j["desk"]) for j in journalists.JOURNALISTS])
     async def media_questions(inter: discord.Interaction, player: discord.Member, topic: app_commands.Range[str, 1, MAX_TOPIC] | None = None,
-                              desk: str | None = None, count: app_commands.Range[int, 1, MAX_QUESTIONS] = MAX_QUESTIONS):
+                              desk: str | None = None, count: app_commands.Range[int, 1, MAX_QUESTIONS] = MAX_QUESTIONS, about: str = "player"):
         if not asker.ok(inter.user):
             await inter.response.send_message("League admins only.", ephemeral=True)
             return
         await inter.response.defer(ephemeral=True, thinking=True)
         try:
-            problem = await media.ask(inter.channel, player, desk, topic or "", count, inter.user.name)
+            problem = await media.ask(inter.channel, player, desk, topic or "", count, inter.user.name, about)
         except Exception:
             log.exception("/media-questions failed")
             problem = "Something went wrong. The error is in the bot logs."

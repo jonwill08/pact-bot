@@ -11,7 +11,7 @@ from discord import app_commands
 
 from pactbot import editorial, llm, media
 from pactbot.data import League
-from pactbot.editorial_facts import packet_for_interview, player_background, prompt_for, question_problem, validate_article
+from pactbot.editorial_facts import packet_for_interview, player_background, prompt_for, question_problem, team_background, validate_article
 from pactbot.identity import Identity
 from pactbot.postgres_state import PostgresState
 from pactbot.state import StateError
@@ -152,6 +152,38 @@ def test_background_uses_league_data_and_hides_hidden_players(league):
     assert facts["awards"] == ["S3 MVP"] and last["season"] == "Season 3" and last["won_title"] is True and facts["last_game"]["score"]
     hidden = next(iter(league.raw["hidden"]))
     assert not {"seasons", "last_game"} & set(player_background(league, hidden))
+
+
+def test_team_questions_use_team_facts(league, ai, store):
+    league.raw["seasons"]["3"]["captains"] = {"Team Algorithm": "SLIMEMAL80"}
+    league.raw["contracts_s4"] = [{"team": "Team Algorithm", "used": 9, "cap": 13, "rows": [
+        ["Johnny", "JohnnyNoHands", "3 yrs (2 left)", "2 yrs", "ok", ""], ["Gone", "IvFlight", "Traded", None, "ok", ""]]}]
+    league.raw["transactions"] = [{"d": "Dec 1", "team": "Team Algorithm", "type": "Signed", "who": ["IvFlight"], "note": ""},
+                                  {"d": "Dec 2", "team": "Team Vee", "type": "Trade", "who": ["CashoutAC"], "note": "Vee sends AC to Algorithm."},
+                                  {"d": "Dec 3", "team": "Team Vee", "type": "Cut", "who": ["CashoutAC"], "note": "Vee cuts AC."}]
+    facts = team_background(league, "SLIMEMAL80")
+    assert facts["role"] == "captain" and facts["team"] == "Team Algorithm" and facts["results"] and facts["last_games"]
+    deals = {r["gamertag"]: r.get("contract") for r in facts["roster"]}
+    assert deals["JohnnyNoHands"] == "3 yrs (2 left)"
+    assert "last_played" not in next((r for r in facts["roster"] if r["gamertag"] == "SLIMEMAL80"), {})
+    assert [m["date"] for m in facts["recent_moves"]] == ["Dec 1", "Dec 2"]
+    assert team_background(league, "JohnnyNoHands")["role"] == "player"
+    league.raw["hidden"] = {"JohnnyNoHands": "X"}
+    assert "last_played" not in next(r for r in team_background(league, "SLIMEMAL80")["roster"] if r["gamertag"] == "JohnnyNoHands")
+    assert team_background(league, "NobodyHere") is None
+
+    async def go():
+        m, ch, cap = make(league), Channel(), user(9, "SLIMEMAL80")
+        m.agent.found = cap
+        msg = SimpleNamespace(guild=object(), channel=ch, author=ADMIN)
+        assert await m.ask_from_chat(msg, {"player": "@Mal", "about": "team"}) == ""
+        assert "about Team Algorithm, not about themselves" in ai[0][1] and '"season4_tokens"' in ai[0][2]
+        await answer(m, ch.sent[0], ["We kept the core."], who=cap)
+        assert store.rows[0]["headline"] == "SLIMEMAL80 talks Team Algorithm with Tess Harlan."
+        assert store.rows[0]["related_teams"] == ["Team Algorithm"]
+        await m.ask(ch, cap)
+        assert "not about themselves" not in ai[-1][1]
+    run(go())
 
 
 def test_main_model_steps_in_when_the_quick_one_gives_nothing(monkeypatch):
