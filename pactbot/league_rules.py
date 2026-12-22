@@ -7,11 +7,9 @@ from __future__ import annotations
 
 import re
 
-from pactbot.moves import norm
+from pactbot.moves import ROSTER_MAX, ROSTER_MIN, norm
 
 BASE_CAP = 12
-ROSTER_MIN = 4
-ROSTER_MAX = 6
 PLAYER_OPTION_MAX = 2
 RESERVE_MAX = 2
 STARTER_MAX = 3

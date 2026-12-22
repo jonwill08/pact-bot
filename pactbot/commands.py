@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 
 from .data import STATS, League
+from .moves import ROSTER_MAX, ROSTER_MIN
 
 ORANGE = 0xC79A00
 
@@ -496,8 +497,8 @@ def simulate_trade(league: League, team_a: str, players_a: str, team_b: str, pla
         (sheet_a["team"], next_a, sheet_a.get("cap")),
         (sheet_b["team"], next_b, sheet_b.get("cap")),
     ):
-        if len(roster) < 4 or len(roster) > 6:
-            notes.append(f"{team} would have {len(roster)} players. Rosters must stay between 4 and 6.")
+        if not ROSTER_MIN <= len(roster) <= ROSTER_MAX:
+            notes.append(f"{team} would have {len(roster)} players besides the captain. Rosters must stay between {ROSTER_MIN} and {ROSTER_MAX}.")
         used = sum(_remaining(row) or 0 for row in roster)
         if cap is not None and used > cap:
             notes.append(f"{team} would use {used} of {cap} tokens.")
