@@ -32,6 +32,7 @@ MAX_TOPIC = 200
 KEEP = 100         # interviews kept in private state; a drafted column carries its own copy of the answers
 DEFAULT_DESK = "reporter"
 QUESTION_TIMEOUT = 90  # an admin is waiting in chat
+ARTICLE_STYLE = 2      # bump it to have recent unpublished interview columns written again
 RESUME_DAYS = 3        # unwritten columns this recent are picked up again when the bot starts
 CONSENT = "Your answers may be quoted on the league site after an admin approves them."
 STORAGE_DOWN = "Private bot storage is unavailable, so answers couldn't be saved. Nothing was posted. Try again later."
@@ -68,11 +69,11 @@ def shorten(text: str, n: int) -> str:
 def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tuple[str, str]:
     j = journalist(desk)
     if facts.get("about") == "team":
-        focus = (f"- Ask {facts['player']} about {facts['team']}, not about themselves: the roster, the moves, the contracts, the results and what comes next. "
+        focus = (f"- Ask {facts['player']} about {facts['team']}, not about themselves: how this group will play, who fits with whom, last season's results and what comes next. "
                  "Never ask about their own stats, awards or contract. "
-                 + ("They are the captain, so hold them to account for how the team was built.\n" if facts["role"] == "captain" else "They are a player on the team, not the captain.\n"))
+                 + ("They are the captain, so hold them to account for how the team plays.\n" if facts["role"] == "captain" else "They are a player on the team, not the captain.\n"))
     else:
-        focus = "- Make each one about this player: their numbers, awards, team, contract or last game. Nothing you could ask anybody.\n"
+        focus = "- Make each one about this player: how they play, their numbers, awards, teammates or last game. Nothing you could ask anybody.\n"
     if desk == "hater":
         focus += ("- Every jab has to be true, and one true jab beats three made-up ones. Find the real weak spot in FACTS and go at it.\n"
                   "- Check how their last season finished first. Champions didn't fail: needle them about doing it twice, who carried them, or who is coming for them.\n")
@@ -84,6 +85,9 @@ def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tupl
         "HOW TO ASK\n"
         "- One question each, at most 15 words, ending in a question mark. Talk to the player as you.\n"
         f"{focus}"
+        "- Most of them are about playing basketball: who shares the floor, who takes the shots, what has to change from last season, how to beat a rival. "
+        "how_they_play in FACTS shows who shoots and who scored more or less with a teammate in the game. Use it when it has something.\n"
+        "- At most one is about contracts, tokens, signings or trades.\n"
         "- Ask things that can't be answered yes or no. Cover different ground each time and save the toughest for last.\n\n"
         "RULES (a question that breaks one is thrown away)\n"
         "- Every number and every claim must come from FACTS or TOPIC. Don't invent events, quotes, beef or feelings.\n"
@@ -99,6 +103,10 @@ def question_prompt(desk: str, facts: dict, count: int, topic: str = "") -> tupl
     return system, user
 
 
+_PAPERWORK = re.compile(r"\b(contracts?|deals?|tokens?|cap space|sign(ed|ing|ings)?|re-?sign\w*|extensions?|extend\w*|options?|trad(e|ed|es|ing)|waived?|"
+                        r"guaranteed?|spen[dt]\w*|budget|(one|two|three|four|\d)[ -]years?)\b", re.I)
+
+
 def parse_questions(text: str, facts: dict, topic: str, count: int) -> list[str]:
     data = editorial.parse_model_json(text) or {}
     out: list[str] = []
@@ -109,6 +117,9 @@ def parse_questions(text: str, facts: dict, topic: str, count: int) -> list[str]
         problem = question_problem(q, {**facts, "topic": topic})
         if problem:
             log.info("media question dropped: %s", problem)
+            continue
+        if _PAPERWORK.search(q) and not _PAPERWORK.search(topic) and any(_PAPERWORK.search(o) for o in out):
+            log.info("media question dropped: one about contracts is enough")
             continue
         out.append(q)
     return out[:count]
@@ -382,13 +393,14 @@ class Media:
             return None
 
     async def resume(self) -> None:
-        """Pick up columns a restart or a failed draft left unwritten."""
+        """Pick up columns a restart or a failed draft left unwritten, and drafts in an older style nobody has published."""
         if self.resumed:
             return
         self.resumed = True
         since = (discord.utils.utcnow() - timedelta(days=RESUME_DAYS)).isoformat()
         for mid, s in list(self.sessions.items()):
-            if s["status"] == "answered" and s.get("answered", "") > since:
+            old_style = s["status"] == "drafted" and s.get("style", 1) < ARTICLE_STYLE
+            if (s["status"] == "answered" or old_style) and s.get("answered", "") > since:
                 self._start_column(await self._find_post(int(mid), s), int(mid))
 
     async def _refresh_post(self, message, s: dict) -> None:
@@ -410,15 +422,23 @@ class Media:
             s = await self.session(mid)
             if s is None or s["status"] == "open":
                 return "There are no saved answers for that post."
-            if s["status"] == "drafted":
+            rewrite = s["status"] == "drafted" and s.get("style", 1) < ARTICLE_STYLE and s.get("slug")
+            if s["status"] == "drafted" and not rewrite:
                 await self._refresh_post(message, s)
                 return "That column is already written and waiting for approval."
             self.league.maybe_refresh()
             build = team_background if s["facts"].get("about") == "team" else player_background
             s = {**s, "facts": build(self.league, s["player"]) or s["facts"]}
             facts = packet_for_interview(s, mid, self.league.recording)
-            row = await editorial.generate_for_facts(s["desk"], facts, store=editorial.EditorialStore(), cfg=self.agent.ai, require_ai=True)
-            done = await self._update(mid, lambda cur: {**(cur or s), "status": "drafted", "slug": row["slug"]})
+            store = editorial.EditorialStore()
+            if rewrite:
+                row = await editorial.rewrite_draft(s["slug"], s["desk"], facts, store, cfg=self.agent.ai)
+                if row is None:
+                    await self._update(mid, lambda cur: {**(cur or s), "style": ARTICLE_STYLE})
+                    return "An admin already published or retracted that column, so it was left alone."
+            else:
+                row = await editorial.generate_for_facts(s["desk"], facts, store=store, cfg=self.agent.ai, require_ai=True)
+            done = await self._update(mid, lambda cur: {**(cur or s), "status": "drafted", "slug": row["slug"], "style": ARTICLE_STYLE})
             await self._refresh_post(message, done)
             return f"Drafted for review: **{row['headline']}** · `{row['slug']}`"
         except ValueError as e:

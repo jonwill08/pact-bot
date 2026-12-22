@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -14,7 +15,7 @@ from psycopg.types.json import Jsonb
 
 from . import journalists, llm
 from .editorial_facts import (
-    claim_problem,
+    article_problems,
     flatten_allowed,
     interview_quote,
     packet_for_game,
@@ -267,6 +268,8 @@ def fallback_article(desk: str, facts: dict) -> dict:
         dek = f"{j['name']} asked. {facts['player']} answered in the league Discord."
         paras = []
         for qa in facts["interview"]:
+            if not qa.get("question"):
+                continue
             paras.append({"kind": "fact", "text": f"{j['name']}: {qa['question']}"})
             paras.append({"kind": "fact", "text": f"{facts['player']}: {interview_quote(qa['answer'])}"})
         paras.append({"kind": "fact", "text": sample})
@@ -312,11 +315,65 @@ WRITER_EFFORT = "medium"
 NO_COMMENTARY = "The AI writer didn't return usable commentary. Nothing was saved, so you can try again."
 
 
+BAD_ARTICLE = "The AI writer's article got quotes or facts wrong twice. Nothing was saved, so you can try again."
+
+
+async def narrate_interview(desk: str, facts: dict, http: httpx.AsyncClient | None, cfg: llm.AIConfig) -> dict:
+    """The journalist writes the whole article. Code checks every quote, number and claim, and sends it back once with what's wrong."""
+    system, user = prompt_for(desk, facts)
+    ask, best = user, None
+    async with contextlib.AsyncExitStack() as stack:
+        client = http or await stack.enter_async_context(httpx.AsyncClient(timeout=WRITER_TIMEOUT))
+        for _ in range(2):
+            try:
+                draft = parse_model_json(await llm.complete_text(client, cfg, system, ask, effort=WRITER_EFFORT))
+            except Exception:
+                log.exception("interview article failed")
+                break
+            if not draft or not draft["paragraphs"]:
+                continue
+            parts = {"headline": draft["headline"], "dek": draft["dek"],
+                     **{i: p["text"] for i, p in enumerate(draft["paragraphs"][:10], 1)}}
+            parts = {k: re.sub(r"\s+", " ", re.sub("[“”]", '"', v)).strip() for k, v in parts.items()}
+            wrong = {k: article_problems(v, facts, desk) for k, v in parts.items()}
+            wrong = {k: v for k, v in wrong.items() if v}
+            for k, most in (("headline", 120), ("dek", 400)):
+                if not 0 < len(parts[k]) <= most:
+                    wrong[k] = ["missing or too long"]
+            quotes = sum(v.count('"') // 2 for k, v in parts.items() if isinstance(k, int) and k not in wrong)
+            if best is None or len(wrong) < len(best[1]):
+                best = parts, wrong, quotes
+            if not wrong and quotes >= min(2, len(facts["interview"])):
+                break
+            log.info("interview article sent back: %s", wrong or "too few quotes")
+            notes = [f"- {k if isinstance(k, str) else f'paragraph {k}'}: {'; '.join(v)}" for k, v in wrong.items()] or ["- Use at least two of the player's quotes."]
+            ask = (user + "\n\nYOUR LAST DRAFT\n" + json.dumps({"headline": parts["headline"], "dek": parts["dek"], "paragraphs": [v for k, v in parts.items() if isinstance(k, int)]}, ensure_ascii=False)
+                   + "\n\nFIX THESE AND RETURN THE WHOLE ARTICLE AGAIN\n" + "\n".join(notes))
+    if best is None:
+        raise ValueError(NO_COMMENTARY)
+    parts, wrong, quotes = best
+    good = [v for k, v in parts.items() if isinstance(k, int) and k not in wrong]
+    # Losing a paragraph is fine. Losing the lead or most of the story isn't.
+    if 1 in wrong or len(good) < 3 or quotes < min(2, len(facts["interview"])):
+        log.warning("interview article dropped: %s", wrong)
+        raise ValueError(BAD_ARTICLE)
+    plain = fallback_article(desk, facts)
+    article = {"headline": plain["headline"] if "headline" in wrong else parts["headline"], "dek": plain["dek"] if "dek" in wrong else parts["dek"],
+               "paragraphs": [{"kind": "fact", "text": t} for t in [*good, facts["sample_size"]]]}
+    errors = validate_article(article, facts, desk)
+    if errors:
+        log.warning("interview article dropped: %s", errors)
+        raise ValueError(BAD_ARTICLE)
+    return {**article, "desk": desk, "journalist_id": journalist(desk)["id"]}
+
+
 async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None, cfg: llm.AIConfig | None = None,
                   require_ai: bool = False) -> dict:
     """require_ai: raise instead of returning a facts-only column when the AI writer is on but gave nothing usable."""
     cfg = cfg or llm.load_config()
     draft = None
+    if cfg.enabled and facts.get("kind") == "interview":
+        return await narrate_interview(desk, facts, http, cfg)
     if cfg.enabled:
         system, user = prompt_for(desk, facts)
         own = http is None
@@ -350,7 +407,6 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
         # Check each paragraph alone, so one bad line doesn't cost the whole column.
         opinions = [{"kind": "opinion", "text": p["text"]} for p in draft["paragraphs"]
                     if p["kind"] == "opinion" and safe_opinion(p["text"])
-                    and not (facts.get("kind") == "interview" and claim_problem(p["text"], facts["background"]))
                     and not validate_article({**verified, "paragraphs": verified["paragraphs"] + [p]}, facts, desk)][:5]
         # The stock opinion lines only stand in for a missing writer.
         kept = [p for p in verified["paragraphs"] if p["kind"] == "fact"] if opinions else verified["paragraphs"]
@@ -465,6 +521,21 @@ class EditorialStore:
             got = await cur.fetchone()
             return got[0] if got else None
 
+    async def status_of(self, slug: str) -> str | None:
+        async with self.db.connection() as conn:
+            row = await (await conn.execute("SELECT status FROM pact_private.editorial_articles WHERE slug=%s", (slug,))).fetchone()
+            return row[0] if row else None
+
+    async def replace_draft(self, slug: str, row: dict) -> bool:
+        """New text for a draft nobody has published. The slug stays, so links and the review desk keep working."""
+        async with self.db.connection() as conn:
+            cur = await conn.execute(
+                "UPDATE pact_private.editorial_articles SET headline=%s, dek=%s, body=%s, paragraphs=%s::jsonb, sample_size_note=%s, "
+                "grounding=%s::jsonb, fact_hash=%s, updated_at=now() WHERE slug=%s AND status IN ('draft','review') RETURNING slug",
+                (row["headline"], row["dek"], row["body"], Jsonb(row["paragraphs"]), row["sample_size_note"],
+                 Jsonb(row["grounding"]), row["fact_hash"], slug))
+            return await cur.fetchone() is not None
+
     async def set_status(self, slug: str, status: str) -> bool:
         async with self.db.connection() as conn:
             if status == "published":
@@ -525,6 +596,15 @@ async def generate_for_facts(desk: str, facts: dict, store: EditorialStore | Non
                 raise ValueError("Draft was not saved")
             return dict(existing, stored=True, duplicate=True)
         return dict(row, stored=True)
+
+
+async def rewrite_draft(slug: str, desk: str, facts: dict, store: EditorialStore, cfg=None) -> dict | None:
+    """Write a column again over its unpublished draft. None when an admin already published or retracted it."""
+    async with _GENERATION_LOCK:
+        if await store.status_of(slug) not in ("draft", "review"):
+            return None
+        row = article_row(desk, facts, await narrate(desk, facts, cfg=cfg, require_ai=True))
+        return {**row, "slug": slug} if await store.replace_draft(slug, row) else None
 
 
 async def maybe_after_event(kind: str, payload: dict, league_raw: dict | None = None) -> list[dict]:

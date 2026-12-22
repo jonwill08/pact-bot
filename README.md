@@ -475,14 +475,18 @@ have Dax ask JohnnyNoHands about his contract". The journalist's questions go up
    recent moves and last games instead, and the player's own stats stay out of it.
    Questions with a number that isn't in the league data, a wrong token count, play-by-play, or a champion called a
    failure are dropped (`claim_problem` in `editorial_facts.py`). A new set replaces that player's unanswered one.
+   Most questions are about how they'll play: `on_court` counts shots, and compares a player's scoring with a teammate
+   in and out when both sides have at least 5 games and the gap is 3 points or more. At most one is about contracts.
 2. Only the named player can use the **Answer** button. They don't need to be an admin, and they can skip questions.
    Only players and captains in the league data can be tagged, one at a time, never a role, @everyone or @here.
    The bot must know their gamertag (tell it who they are first if it doesn't).
 3. Answers are saved in private state as `media.json`. No migration is needed.
-4. The journalist's column is drafted into the same review queue as every other column, with the answers quoted word for
-   word (double quotes become single quotes). An admin publishes it on the site's Pact Network desk or with
+4. The journalist writes a newspaper article around the player's quotes, headline included. Code checks every quote, number
+   and claim, sends the draft back once with what's wrong, then cuts bad paragraphs or saves nothing
+   (`narrate_interview` in `editorial.py`). It lands in the same review queue as every other column. An admin publishes it on the site's Pact Network desk or with
    `/editorial-publish`. If drafting fails, the answers stay saved and an admin can press **Write the column**. The bot also
-   retries unwritten columns from the last three days when it starts.
+   retries unwritten columns from the last three days when it starts, and rewrites unpublished ones in place when
+   `ARTICLE_STYLE` in `media.py` goes up.
 
 Column drafts count toward `EDITORIAL_MAX_PER_DAY`. Code: `pactbot/media.py`, tests: `tests/test_media_questions.py`.
 
