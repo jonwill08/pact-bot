@@ -501,11 +501,13 @@ class EditorialStore:
             return default
 
     async def count_today(self) -> int:
+        """Columns drafted today, not counting interviews."""
         async with self.db.connection() as conn:
             cur = await conn.execute(
                 "SELECT count(*) FROM pact_private.editorial_articles "
                 "WHERE created_at >= date_trunc('day', now() AT TIME ZONE 'America/New_York') "
-                "AT TIME ZONE 'America/New_York'")
+                "AT TIME ZONE 'America/New_York' "
+                "AND coalesce(grounding->'event_ids'->>0, '') NOT LIKE 'interview:%'")
             return int((await cur.fetchone())[0])
 
     async def automatic_today(self) -> int:
@@ -619,7 +621,8 @@ async def generate_for_facts(desk: str, facts: dict, store: EditorialStore | Non
         existing = await store.find_article(journalist(desk)["id"], facts["hash"])
         if existing:
             return dict(existing, stored=True, duplicate=True)
-        if await store.count_today() >= max_per_day():
+        # An admin approves every interview's questions, and a player is waiting on the column, so those have no limit.
+        if facts.get("kind") != "interview" and await store.count_today() >= max_per_day():
             raise ValueError("Editorial daily draft limit reached")
         draft = await narrate(desk, facts, http=http, cfg=cfg, require_ai=require_ai)
         row = article_row(desk, facts, draft, status="review")

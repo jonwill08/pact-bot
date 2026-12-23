@@ -492,7 +492,7 @@ have Dax ask JohnnyNoHands about his contract". Nobody is pinged until an admin 
    retries unwritten columns from the last three days when it starts, and rewrites unpublished ones in place when
    `ARTICLE_STYLE` in `media.py` goes up.
 
-Column drafts count toward `EDITORIAL_MAX_PER_DAY`. Code: `pactbot/media.py`, tests: `tests/test_media_questions.py`.
+Interview columns don't count toward `EDITORIAL_MAX_PER_DAY`, and it never holds one back. Code: `pactbot/media.py`, tests: `tests/test_media_questions.py`.
 
 ## Broadcast graphics
 
