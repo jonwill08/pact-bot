@@ -86,3 +86,11 @@ def test_old_deals_are_still_known_once_the_database_sheet_is_in_use(league):
     assert deal_history([*star[:3], "3 yrs", "ok", ""], league.raw, "Team Red") == ""       # a different length is a different deal
     league.raw["transactions"] = [{"team": "Team Red", "type": "Extension", "who": ["Star"]}]
     assert deal_terms(star, league.raw, "Team Red") == "1 yr · guaranteed starter"           # signed again since the sheet was posted
+
+
+def test_a_pairing_story_says_what_was_noticed():
+    from pactbot.storylines import _fit
+    split = {"player": "A", "teammate": "B", "better": "without", "fact": "A averaged 10.0 points in 5 games when B also played (team 5-0) and 20.0 in 5 games when B didn't (team 5-0)."}
+    story = _fit([split])[0]
+    assert story["facts"].startswith("A scored more when B didn't play.") and "(team" not in story["facts"]
+    assert _fit([{**split, "better": "with"}])[0]["facts"].startswith("A scored more when B played too.")
