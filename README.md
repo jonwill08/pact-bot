@@ -136,9 +136,9 @@ Extra environment variables:
 | `ANTHROPIC_MODEL` | Optional, Claude path only, default `claude-sonnet-5-5` |
 | `MAX_DAILY_CALLS` | Optional safety cap per day, default 200 |
 
-The bot's voice is set in `PROMPT` in `pactbot/agent.py`: a foul-mouthed, disrespectful group-chat heckler that
-roasts only what happens on the court, in the league or in the Discord (no slurs, nothing about real lives). There is no
-separate "media mode" any more; it's always on.
+The bot's voice is set in `PROMPT` in `pactbot/agent.py`: a foul-mouthed, disrespectful group-chat heckler. The
+prompt sets no content limits for chat. The AI columns and press questions keep theirs: no slurs, no profanity and nothing
+about real lives (`pactbot/journalists.py`, `pactbot/media.py`). There is no separate "media mode" any more; it's always on.
 
 **AI provider** (`pactbot/llm.py`). Both providers are called through the same Messages-style API (tools, images,
 tool results), so the agent loop is identical. xAI serves it at `https://api.x.ai/v1/messages`; Claude at

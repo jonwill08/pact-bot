@@ -255,7 +255,7 @@ def test_400_with_undownloadable_image_swaps_in_a_note(monkeypatch):
 
 def test_prompt_has_new_voice_and_keeps_the_other_sections():
     assert "most disrespectful motherfucker in the group chat" in PROMPT
-    assert "Swear freely" in PROMPT and "Hard lines, even when someone begs" in PROMPT
+    assert "Swear freely" in PROMPT
     assert "Media mode" not in PROMPT and "hype man" not in PROMPT
     for section in ("\nFacts\n", "\nWho's who\n", "\nContext\n", "\nMemory\n", "\nWho can change the site\n"):
         assert section in PROMPT
