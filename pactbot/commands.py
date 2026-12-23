@@ -103,8 +103,11 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
             else:
                 lines.append(f"• **{t['team']}** 0–0")
         e = discord.Embed(title=f"{league.name} · Season {s} standings", description="\n".join(lines) or "No standings yet. Games are logged when two teams play; there is no published slate.", color=ORANGE, url=site or None)
+        notes = ["Final order follows the commissioner's playoff seeding."] if league.season(s).get("seeds") else []
         if champ := league.season(s).get("champion"):
-            e.set_footer(text=f"🏆 Champions: {champ}")
+            notes.append(f"🏆 Champions: {champ}")
+        if notes:
+            e.set_footer(text="\n".join(notes))
         await inter.response.send_message(embed=e)
 
     @tree.command(name="leaders", description="Stat leaders (qualified players)", guild=guild)

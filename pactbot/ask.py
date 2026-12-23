@@ -64,7 +64,7 @@ def build_context(league: League) -> str:
         s = league.season(sk)
         tag = f"SEASON {sk}" + (" (CURRENT)" if sk == cur else f" ({season_state(s)})")
         out.append(f"\n== {tag} ==")
-        out.append("Standings: " + "; ".join(f"{t['team']} {t['w']}-{t['l']} (PF {t['pf']}, PA {t['pa']})" for t in s.get("standings", [])))
+        out.append("Standings: " + "; ".join(f"{t['team']} {t['w']}-{t['l']} (PF {t['pf']}, PA {t['pa']})" for t in league.standings(sk)))
         players = [p for p in s.get("players", []) if p["player"] not in hidden]
         if sk == cur:
             out.append("Players (regular season averages):")

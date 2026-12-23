@@ -135,7 +135,7 @@ def test_apply_returns_result_instead_of_shared_state(monkeypatch):
     import json
 
     async def fake_gh(method, path, **kw):
-        body = base64.b64encode(json.dumps([]).encode()).decode()
+        body = base64.b64encode(json.dumps({} if path == "season_meta.json" else []).encode()).decode()
         return {"content": body, "sha": "s"}
 
     monkeypatch.setattr(ag, "_gh", fake_gh)

@@ -107,7 +107,7 @@ def build(client: discord.Client, guild_id: int, league: League, secret: str,
         """Current league data: season, standings, rosters and how many games are recorded."""
         league.maybe_refresh()
         s = league.season()
-        return {"league": league.name, "current_season": league.current, "standings": s.get("standings", []),
+        return {"league": league.name, "current_season": league.current, "standings": league.standings(),
                 "rosters": s.get("rosters", {}), "games_recorded": len(s.get("games", [])), "data_source": league.source}
 
     return mcp
