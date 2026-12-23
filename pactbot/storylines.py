@@ -181,9 +181,10 @@ def _fit(splits: list[dict]) -> list[dict]:
     if not splits:
         return []
     s = splits[0]
-    how = "together" if s["better"] == "with" else "apart"
-    return [{"kind": "fit", "facts": f"{re.sub(r' .team [0-9-]+.', '', s['fact'])} {s['player']} scored more when the two were {how}. Nobody knows why.",
-             "asks": f"whether {s['player']} and {s['teammate']} belong on the floor together, and what changes for {s['player']} when they are"}]
+    a, b = s["player"], s["teammate"]
+    noticed = f"{a} scored more when {b} played too" if s["better"] == "with" else f"{a} scored more when {b} didn't play"
+    return [{"kind": "fit", "facts": f"{noticed}. {re.sub(r' .team [0-9-]+.', '', s['fact'])} Nobody knows why.",
+             "asks": f"why {noticed}, and how the two of them should share the floor"}]
 
 
 def player_stories(league, background: dict) -> list[dict]:

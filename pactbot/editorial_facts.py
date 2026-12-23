@@ -402,8 +402,8 @@ _POSITIONS = re.compile(r"\b(wing|backcourt|frontcourt|point guard|shooting guar
 _LOSER_TALK = re.compile(r"\b(embarrass\w*|chok\w*|collaps\w*|blew|blow\w*|fail\w*|fell short|falling short)\b")
 
 
-_WORSE = re.compile(r"\b(worse|struggl\w*|dropp?\w*|dipp?\w*|fell|falls|fewer|quieter|disappear\w*)\b")
-_BETTER = re.compile(r"\b(better|jump\w*|rose|climb\w*|improv\w*|thriv\w*)\b")
+_WORSE = re.compile(r"\b(worse|struggl\w*|dropp?\w*|dipp?\w*|fell|falls|fewer|quieter|disappear\w*|scor\w* less|less points)\b")
+_BETTER = re.compile(r"\b(better|jump\w*|rose|climb\w*|improv\w*|thriv\w*|scor\w* more|more points)\b")
 
 
 def _split_problem(text: str, background: dict) -> str | None:
@@ -418,7 +418,7 @@ def _split_problem(text: str, background: dict) -> str | None:
     named = {n for n in people if n and n.lower() in low}
     if len(named) < 2 or not re.search(r"\b(with|without|when|while|alongside|next to|beside|together)\b", low):
         return None
-    apart = bool(re.search(r"\b(without|sat|sits|out|didn.t play|wasn.t|isn.t)\b", low))
+    apart = bool(re.search(r"\b(without|sat|sits|miss\w*|apart|out(?! (there|on\b))|didn.t play|wasn.t|isn.t)\b", low))
     said = "without" if apart == better else "with"   # the side the text says went better
     known = [s for s in how["with_and_without"] if {s["player"], s["teammate"]} <= named]
     if not known:
@@ -478,20 +478,23 @@ def claim_problem(text: str, background: dict, asked: bool = False) -> str | Non
 
 
 _LOST_FINAL = re.compile(r"\b(losing|lost|lose|loss|beat (you|your|them)|dropp?(ed|ing))\b")
-_DIRECTION = re.compile(r"\b(more|less|without|fewer)\b")
 
 
 def _senseless(text: str, facts: dict) -> str | None:
-    """True, but not something to ask: a loss on the way to a title, or half of a two-part stat."""
+    """True, but not something to ask: a loss on the way to a title, or a pair of players with no word on why they came up."""
     low = text.lower()
     finishes = [str(r.get("finish") or r.get("team_finish") or "") for r in facts.get("results") or facts.get("seasons") or []]
     if finishes and finishes[-1].lower().startswith("won the title") and re.search(r"\bfinals?\b", low) and _LOST_FINAL.search(low):
         return "asks the champions about a loss in the Final they won"
+    # Mal, asked "What changes for VenmoNote when B Evans 4 is playing next to him?", wrote "I'm not sure what this question is asking me."
+    people = {n.lower() for r in facts.get("roster") or [] if (n := r.get("gamertag"))} | {str(facts.get("player")).lower()}
+    named = {n for n in people if n in low}
     for s in (facts.get("how_they_play") or {}).get("with_and_without") or []:
-        if s["player"].lower() in low and s["teammate"].lower() in low and not (_DIRECTION.search(low) or _WORSE.search(low) or _BETTER.search(low)):
-            averages = re.findall(r"\d+\.\d", s["fact"])
-            if len({a for a in averages if a in text}) == 1:
-                return "gives half of a with-and-without stat"
+        pair = {s["player"].lower(), s["teammate"].lower()}
+        if named | pair == pair and all(n in low for n in pair) and not (_WORSE.search(low) or _BETTER.search(low)):
+            averages = set(re.findall(r"\d+\.\d", s["fact"]))
+            if len({a for a in averages if a in text}) < 2:
+                return "asks about two players without saying what happened with them"
     return None
 
 

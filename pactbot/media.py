@@ -77,9 +77,11 @@ CHAMPIONS_RULE = ("Champions didn't fail. If their last season ended with a titl
 EXAMPLES = """EXAMPLES (a made-up league: copy how they sound, never their words)
 Story: Harbor lost the final by one game. Dovetail, their top scorer, is gone.
 Good: "Who gets the ball now when Harbor needs a basket?" (short, sounds spoken, only the captain can answer it)
+Good: "Marlowe scored more on the nights Quill sat, so how do you use them together?" (says what the reporter noticed, then asks)
 Good: "What did you tell the group the morning after that last game?" (gets a real memory)
 Bad: "What must you change after the 9-5 season?" (could be asked of anybody)
 Bad: "How do you use Marlowe given 11.2 points in 12 games?" (reads a stat sheet out loud and never says why it matters)
+Bad: "What changes for Marlowe when Quill plays?" (they'd have to guess why you're asking)
 Bad: "Is it important to start fast?" (yes, and then what)"""
 
 
@@ -106,6 +108,7 @@ def question_prompt(desk: str, facts: dict, told: list[dict], count: int, topic:
         f"{focus}"
         f"- {CHAMPIONS_RULE}\n"
         "- A fan who hasn't seen STORIES has to understand it. Use a number only when the question is about that number, and then give the whole comparison.\n"
+        "- When a story says someone scored more or less with a teammate, say that in the question, then ask. Naming the two players isn't enough: they don't know what you noticed.\n"
         "- At most one is about contracts, tokens, signings or trades.\n"
         "- Ask things that can't be answered yes or no.\n\n"
         "RULES (a question that breaks one is thrown away)\n"
@@ -139,6 +142,7 @@ def editor_prompt(desk: str, facts: dict, told: list[dict], questions: list[str]
         "- A good reporter would really ask it, out loud, given how this team's season went.\n"
         "- It gets the story right. " + CHAMPIONS_RULE + "\n"
         "- A fan who hasn't seen STORIES understands it, and any number in it means something without explanation.\n"
+        "- The player hearing it knows why it's being asked. A question about two teammates says what happened when they played together.\n"
         "- Only this person could answer it, and the answer could be interesting.\n"
         "- It doesn't answer itself, can't be answered yes or no, and isn't two questions in one.\n"
         + ("- A jab is fine from this writer when it's true and leaves room to hit back.\n" if desk == "hater" else "")

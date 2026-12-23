@@ -482,7 +482,13 @@ HOW = {"about": "team", "player": "SLIMEMAL80", "team": "Team Algorithm", "role"
     ("How do you pair VenmoNote with B Evans 4 given 12.8 points in 16 games?", False),    # half the stat
     ("VenmoNote was better without B Evans 4, so who sits?", True),
     ("rkwilli35_ was better with B Evans 4, so do they start together?", True),
-    ("Will rkwilli35_ and B Evans 4 share the floor?", True),
+    ("Will rkwilli35_ and B Evans 4 share the floor?", False),                  # says nothing about why
+    ("What changes for VenmoNote when B Evans 4 is playing next to him?", False),   # SLIMEMAL80 couldn't tell what it was asking
+    ("VenmoNote scored more when B Evans 4 didn't play, so how do they share the floor?", True),
+    ("VenmoNote scored more in games B Evans 4 missed, so how do you use both?", True),
+    ("VenmoNote scored less with B Evans 4 out there, so what's the fix?", True),
+    ("VenmoNote scored more with B Evans 4 out there, so do they start together?", False),
+    ("How do rkwilli35_, VenmoNote and B Evans 4 all get their shots?", True),
     ("rkwilli35_ was worse when B Evans 4 played, so will they share the floor?", False),   # the box scores say the opposite
     ("VenmoNote was worse without B Evans 4, so who helps?", False),
     ("JohnnyNoHands was better with VenmoNote, so why split them?", False),
