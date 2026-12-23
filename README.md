@@ -167,7 +167,7 @@ Approved changes are committed to the `pact-stats` repo, which rebuilds the site
 
 **Approval safety.** Each question gets its own per-turn state (`Turn`), so two people asking at once can't mix
 up queued games or screenshot checkmarks. On ✅ the bot commits first and only then removes the approval: if
-GitHub fails, the approval stays open and ✅ again retries. A double ✅ (or ✅ plus ❌) is handled once, and the
+GitHub fails, or the bot can't be sure which season is being recorded, the approval stays open and ✅ again retries. A double ✅ (or ✅ plus ❌) is handled once, and the
 games are re-checked for duplicates against the freshly fetched `games_sN.json` right before the commit.
 
 **Game numbering.** `grade_out` and `set_game_date` find games the way the site does (`pactbot/numbering.py`): walk

@@ -57,6 +57,13 @@ class League:
         self.source = str(LOCAL_FILE)
         self.loaded_at = time.time()
 
+    @property
+    def on_backup(self) -> bool:
+        """True while answers come from the copy packed in the bot because the published feed couldn't be read.
+
+        That copy can be a season behind, so it is good enough to read from and never to save a game against."""
+        return bool(self.url) and self.source == str(LOCAL_FILE)
+
     def use_sheet(self, sheet: dict | None) -> None:
         """Answer contract, transaction and free-agent questions from the league database's sheet.
 
@@ -242,7 +249,16 @@ class League:
 
     # ---------- league tables ----------
     def standings(self, s: str | None = None) -> list[dict]:
-        return self.season(s).get("standings", [])
+        """The table in the site's order (web/src/lib/standings.ts sortedStandings): the commissioner's seeds once
+        they're set, win percentage while a season is being played, and the published order otherwise."""
+        d = self.season(s)
+        rows, seeds = list(d.get("standings") or []), d.get("seeds") or []
+        if seeds:
+            at = {t: i for i, t in enumerate(seeds)}
+            rows.sort(key=lambda t: (at.get(t["team"], 99), -t["w"], t["l"]))
+        elif str(s or self.current) == self.current:
+            rows.sort(key=lambda t: (-(t["w"] / t["gp"] if t.get("gp") else 0), -t["w"], t.get("pa", 0) - t.get("pf", 0)))
+        return rows
 
     def leaders(self, stat: str, s: str | None = None, playoffs: bool = False, n: int = 10) -> list[dict]:
         need = self.qualify(s, playoffs)

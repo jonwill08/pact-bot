@@ -69,7 +69,8 @@ def make(existing=None, put_error=None):
     async def _gh(method, path, **kw):
         await asyncio.sleep(0)
         if method == "GET":
-            return {"sha": "s", "content": base64.b64encode(json.dumps(files["games"]).encode()).decode()}
+            body = {} if path == "season_meta.json" else files["games"]
+            return {"sha": "s", "content": base64.b64encode(json.dumps(body).encode()).decode()}
         if ag.fail:
             raise ag.fail.pop(0)
         files["games"] = json.loads(base64.b64decode(kw["json"]["content"]))

@@ -203,7 +203,7 @@ class Agent:
     def snapshot(self) -> str:
         s = self.league.season()
         hid = set(self.hidden())
-        out = ["Standings: " + "; ".join(f"{t['team']} {t['w']}-{t['l']}" for t in s.get("standings", []))]
+        out = ["Standings: " + "; ".join(f"{t['team']} {t['w']}-{t['l']}" for t in self.league.standings())]
         out += [_fmt_player(p) for p in s.get("players", []) if p["player"] not in hid]
         games = s.get("games", [])[-8:]
         out.append("Latest games: " + "; ".join(
@@ -488,7 +488,7 @@ class Agent:
             topic, f = a["topic"], (a.get("filter") or "").lower()
             if topic in ("awards", "standings"):
                 s = self._season(a.get("season"))
-                data = L.season(s).get(topic, [])
+                data = L.standings(s) if topic == "standings" else L.season(s).get(topic, [])
             else:
                 data = L.raw.get(topic, [])
                 live = self.live_moves()
@@ -859,6 +859,33 @@ class Agent:
             crew = crew_of(team, self._recording()) if crew_of else ''
         return {"team": team, "name": crew or sd.get("crew", ""), "crew": "", "pts": int(sd["pts"]), "players": ps}
 
+    def _season_problem(self, meta: dict | None) -> str:
+        """Why a game can't be saved right now, or "" when the season is certain.
+
+        season_meta.json is read fresh from GitHub for every save. The league feed can be behind it: after a restart
+        with the site unreachable the bot runs on its packed copy, which still says last season is being recorded."""
+        want = str((meta or {}).get("recording_season") or "")
+
+        def behind() -> bool:
+            if getattr(self.league, "on_backup", False):
+                return True
+            have = self._recording()
+            if not want or have == want:
+                return False
+            # Same rule as the site's export_bot.py: once a later season has games, that season is recorded.
+            later = have.isdigit() and want.isdigit() and int(have) > int(want)
+            return not (later and self.league.games(have))
+
+        if not behind():
+            return ""
+        self.league.load()  # the feed may be back by now
+        if not behind():
+            return ""
+        log.warning("game save held: league data says season %s, season_meta.json says %s, backup copy: %s",
+                    self._recording(), want or "nothing", getattr(self.league, "on_backup", False))
+        return ("My league data is out of date, so I can't be sure which season this belongs to. "
+                "Nothing changed, react again in a few minutes to retry")
+
     async def _commit_games(self, games: list, path: str, cur: dict, message: str) -> None:
         body = json.dumps(games, indent=1, ensure_ascii=False) + "\n"
         await self._gh("PUT", path, json={"message": message, "content": base64.b64encode(body.encode()).decode(), "sha": cur["sha"]})
@@ -868,6 +895,20 @@ class Agent:
             from .transactions import apply_moves
             return await apply_moves(self, change, approver)
         res = ApplyResult("")
+        meta = meta_cur = None
+        try:
+            meta_cur = await self._gh("GET", "season_meta.json")
+            meta = json.loads(base64.b64decode(meta_cur["content"]))
+        except Exception:
+            log.exception("couldn't read season_meta.json")
+        if not isinstance(meta, dict):
+            res.message = "Couldn't read season_meta.json, so I can't tell which season this is or whether it's the playoffs. Nothing changed, react again to retry"
+            res.keep_pending = True
+            return res
+        if problem := self._season_problem(meta):
+            res.message = problem
+            res.keep_pending = True
+            return res
         path = f"games_s{self._recording()}.json" if self._recording() != "1" else "games.json"
         cur = await self._gh("GET", path)
         games = json.loads(base64.b64decode(cur["content"]))
@@ -895,20 +936,10 @@ class Agent:
                 raise ApplyBlocked("; ".join(blocked))
             # After the regular season is final, every new game is a playoff game: it has to be registered
             # in season_meta.json or the site counts it in the regular season.
-            meta = meta_cur = None
-            try:
-                meta_cur = await self._gh("GET", "season_meta.json")
-                meta = json.loads(base64.b64decode(meta_cur["content"]))
-            except Exception:
-                log.exception("couldn't read season_meta.json")
-            sm = meta.get(f"s{self._recording()}") if isinstance(meta, dict) else None
+            sm = meta.get(f"s{self._recording()}")
             if not games and isinstance(sm, dict) and isinstance(sm.get("crews"), dict) and sm["crews"]:
                 known = set(sm["crews"])
             postseason = is_playoffs(sm)
-            if meta is None and any(True for _ in incoming):
-                res.message = "Couldn't read season_meta.json, so I can't tell regular season from playoffs. Nothing changed, react again to retry"
-                res.keep_pending = True
-                return res
             added, po_labels = [], []
             sheets = await self._roster_games()
             ref_games = list(ref_games) + sheets
@@ -948,15 +979,8 @@ class Agent:
                 await self._gh("PUT", "season_meta.json", json={"message": f"{msg} (PactBot, approved by {approver})",
                                "content": base64.b64encode(body.encode()).decode(), "sha": meta_cur["sha"]})
         else:
-            try:
-                meta = json.loads(base64.b64decode((await self._gh("GET", "season_meta.json"))["content"]))
-            except Exception:
-                log.exception("couldn't read season_meta.json")
-                res.message = "Couldn't read season_meta.json, nothing changed, react again to retry"
-                res.keep_pending = True
-                return res
             # A season missing from a readable file just has no playoff ids.
-            season_meta = meta.get(f"s{self._recording()}") if isinstance(meta, dict) else None
+            season_meta = meta.get(f"s{self._recording()}")
             hits = find_labeled(games, season_meta, a["label"])
             if not hits:
                 res.message = f"Couldn't find {a['label']}."
