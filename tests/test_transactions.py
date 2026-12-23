@@ -142,7 +142,13 @@ def test_warnings_flag_rule_problems_without_blocking():
         {"player": "Symmph", "from": "Team EJ", "to": "Team Vee"}, {"player": "CashoutAC", "from": "Team Vee", "to": "Team EJ"}]}, m, LEAGUE_RAW, TODAY)
     assert any("no-trade clause" in x for x in w)
     w = M.warnings({"kind": "sign", "team": "Team Vee", "player": "BrandNew1", "years": 2}, m, LEAGUE_RAW, TODAY)
-    assert any("reserve" in x for x in w)
+    assert not any("reserve" in x for x in w)  # offseason
+    for status, warned in (("in progress", True), ("final", False), ("not started", False)):
+        raw = {**LEAGUE_RAW, "recording_season": "3", "seasons": {"3": {**LEAGUE_RAW["seasons"]["3"], "status": status}}}
+        sign = {"kind": "sign", "team": "Team Vee", "player": "BrandNew1", "years": 1}
+        assert any("reserve" in x for x in M.warnings(sign, m, raw, TODAY)) == warned, status
+        assert not any("reserve" in x for x in M.warnings({**sign, "reserve": True}, m, raw, TODAY))
+        assert not any("reserve" in x for x in M.warnings({**sign, "player": "GGucci187"}, m, raw, TODAY))
     w = M.warnings({"kind": "sign", "team": "Team Vee", "player": "GGucci187", "years": 1, "option": "player"}, m, LEAGUE_RAW, TODAY)
     assert any("award winners" in x for x in w)
     w = M.warnings({"kind": "sign", "team": "Team Mace", "player": "GGucci187", "years": 3, "reserve": True}, m, LEAGUE_RAW, TODAY)

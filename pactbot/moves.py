@@ -189,6 +189,13 @@ def known_gamertags(m: dict, league_raw: dict | None = None) -> dict:
     return out
 
 
+def in_season(league_raw: dict | None) -> bool:
+    """True from the recording season's first logged game until its champion is decided."""
+    raw = league_raw or {}
+    season = str(raw.get("recording_season") or raw.get("current_season") or "")
+    return ((raw.get("seasons") or {}).get(season) or {}).get("status") == "in progress"
+
+
 def box_score_players(league_raw: dict | None) -> set[str]:
     out = set()
     for s in ((league_raw or {}).get("seasons") or {}).values():
@@ -494,8 +501,9 @@ def warnings(mv: dict, m: dict, league_raw: dict | None = None, today: dt.date |
         for t, _ in find_active(m, p):
             if t["team"] != mv.get("team"):
                 out.append(f"{p} is still under contract with {t['team']} on the site")
-        if not mv.get("reserve") and norm(p) not in played and not any(same_player(r, p) for t in all_sheets(m) for r in t["rows"]):
-            out.append(f"{p} looks new to the league (no box scores): new players signed right away must be on a reserve deal")
+        # Only in-season free agents need a reserve deal (Jon, Dec 23). Offseason signings can be on any deal.
+        if in_season(league_raw) and not mv.get("reserve") and norm(p) not in played and not any(same_player(r, p) for t in all_sheets(m) for r in t["rows"]):
+            out.append(f"{p} looks new to the league (no box scores): new players signed during the season must be on a reserve deal")
     if k in ("sign", "contract_change") and p:
         if mv.get("option") == "player" and norm(p) not in winners:
             out.append(f"player options are for award winners, and {p} has no award on file")
