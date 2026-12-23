@@ -973,7 +973,7 @@
       "used": 11,
       "cap": 12,
       "note": "Pre-Season 4 update, posted Dec 17 \u00b7 1:44 PM. Says 11 tokens used of 12.",
-      "fix": "Adds up: 11 of 12 tokens; 3 guaranteed starters (Joker, Killa, Sam: max 3); 2 player options (Joker, Killa: max 2); 6 players, the max. Sam_iwnl1's 2 years is Vee's one re-signing. Snacks is listed as back from retirement, so his 2 tokens count. Flight went to EJ for Joker, Black00wo and Snacks. StayPaidTwan had a year left but is gone, now on EJ; Vee letting him go isn't in #transactions. DonJ is the open question: he's new to the league and wasn't posted on a reserve contract.",
+      "fix": "Adds up: 11 of 12 tokens; 3 guaranteed starters (Joker, Killa, Sam: max 3); 2 player options (Joker, Killa); 6 players, the max. Sam_iwnl1's 2 years is Vee's one re-signing. Snacks is listed as back from retirement, so his 2 tokens count. Flight went to EJ for Joker, Black00wo and Snacks. StayPaidTwan had a year left but is gone, now on EJ; Vee letting him go isn't in #transactions. DonJ is the open question: he's new to the league and wasn't posted on a reserve contract.",
       "rows": [
         [
           "Joker \ud83e\uddea\ud83c\udf40\ud83c\udfc6 (SG)",
@@ -1296,8 +1296,8 @@
           "CashoutAC",
           "2 yrs + player option \u00b7 signed Dec 17",
           "2 yrs",
-          "warn",
-          "Signed out of free agency after his Vee deal ended. He's an award winner (Season 1 All-Pact 2nd Team, and \"AC\" is on the rules' max-eligible list), so a player option is allowed for him. But Moh and Steezonaut already have player options, so this is Cut's third; the max is 2."
+          "ok",
+          "Signed out of free agency after his Vee deal ended. He's an award winner (Season 1 All-Pact 2nd Team, and \"AC\" is on the rules' max-eligible list), so a player option is allowed for him."
         ],
         [
           "hbarnes213",

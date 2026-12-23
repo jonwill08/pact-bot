@@ -10,7 +10,6 @@ import re
 from pactbot.moves import ROSTER_MAX, ROSTER_MIN, norm
 
 BASE_CAP = 12
-PLAYER_OPTION_MAX = 2
 RESERVE_MAX = 2
 STARTER_MAX = 3
 NTC_MAX = 2
@@ -191,7 +190,6 @@ def evaluate_team(team: dict, context: dict) -> list[dict]:
 
     tokens = 0
     roster = 0
-    player_options = 0
     reserves = 0
     starters = 0
     ntcs = 0
@@ -206,9 +204,6 @@ def evaluate_team(team: dict, context: dict) -> list[dict]:
             tokens += int(years)
             roster += 1
         deal = row.get("deal") or ""
-        kind = row.get("option") or option_kind(deal)
-        if kind == "player" and not option_exercised(deal):
-            player_options += 1
         if row.get("reserve") or is_reserve(deal):
             reserves += 1
         if row.get("guaranteed_starter") or is_starter(deal):
@@ -241,12 +236,6 @@ def evaluate_team(team: dict, context: dict) -> list[dict]:
             "code": "roster_under",
             "team": name,
             "detail": f"{roster} noncaptains, minimum {ROSTER_MIN}.",
-        })
-    if player_options > PLAYER_OPTION_MAX:
-        findings.append({
-            "code": "player_option_limit",
-            "team": name,
-            "detail": f"{player_options} player options, max {PLAYER_OPTION_MAX}.",
         })
     if reserves > RESERVE_MAX:
         findings.append({
