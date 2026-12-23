@@ -153,7 +153,7 @@ def test_warnings_flag_rule_problems_without_blocking():
     w = M.warnings({"kind": "sign", "team": "Team Mace", "player": "GGucci187", "years": 3, "option": "player"},
                    M.apply_move(sample(), {"kind": "sign", "team": "Team Mace", "player": "Mohskee420", "years": 3,
                                            "option": "player"}, "x", today=TODAY)[0], LEAGUE_RAW, TODAY)
-    assert any("player options (max 2)" in x for x in w)
+    assert not any("player options (max" in x for x in w)  # Jon, Dec 23: no limit per team
     big = sample()
     rows_of(big, "Team Vee").append(["X", "Mohskee420", "3 yrs", "3 yrs", "ok", ""])
     rows_of(big, "Team Vee").append(["Y", "J007_XL", "4 yrs", "4 yrs", "ok", ""])

@@ -467,7 +467,6 @@ def tokens_used(t: dict, captain: str | None = None) -> int:
 def limits(t: dict, captain: str | None) -> dict:
     rows = t.get("rows", [])
     return {"tokens": tokens_used(t, captain),
-            "player_options": _count(rows, lambda d: "player option" in d and "exercised" not in d and "opted" not in d),
             "reserves": _count(rows, lambda d: "reserve" in d),
             "starters": _count(rows, lambda d: "guaranteed starter" in d),
             "ntc": _count(rows, lambda d: "ntc" in d or "no-trade" in d),
@@ -537,7 +536,6 @@ def warnings(mv: dict, m: dict, league_raw: dict | None = None, today: dt.date |
             lb = limits(tb, (m.get("CAPT3") or {}).get(t)) if tb else {x: 0 for x in la}
             cap = ta.get("cap") or 12
             for key, mx, text in (("tokens", cap, "{t} would be at {n} tokens (years left on the sheet), over its cap of {mx}"),
-                                  ("player_options", 2, "{t} would have {n} player options (max 2)"),
                                   ("reserves", 2, "{t} would have {n} reserve deals (max 2)"),
                                   ("starters", 3, "{t} would have {n} guaranteed starters (max 3)"),
                                   ("ntc", 2, "{t} would have {n} no-trade clauses (max 2)"),
