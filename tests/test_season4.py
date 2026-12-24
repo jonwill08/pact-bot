@@ -207,7 +207,7 @@ def test_season4_sheet_is_created_with_the_season3_cap():
     assert m["CONTRACTS3"][1]["rows"] == []
 
 
-def test_team_options_are_unrestricted_and_new_player_still_warns():
+def test_team_options_are_unrestricted_and_offseason_rookies_can_sign_any_deal():
     from pactbot.moves import warnings
     m = _s4_book()
     w = warnings({"kind": "sign", "team": "Team EJ", "player": "san1052", "years": 2, "option": "team"}, m, {"seasons": {}})
@@ -216,7 +216,7 @@ def test_team_options_are_unrestricted_and_new_player_still_warns():
     ej["rows"] = [[f"P{i}", f"P{i}", "1 yr + team option", "1 yr", "ok", ""] for i in range(3)]
     w = warnings({"kind": "sign", "team": "Team EJ", "player": "P9", "years": 1, "option": "team"}, m, {"seasons": {}})
     assert not any("team option" in x for x in w)
-    assert any("looks new to the league" in x for x in w)
+    assert not any("looks new to the league" in x for x in w)  # Season 4 has not started
 
 
 def test_aliases_resolve_display_names_to_gamertags():

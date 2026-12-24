@@ -113,7 +113,6 @@ def evaluate_contract(player: dict, context: dict) -> list[dict]:
     findings = []
     aliases = context.get("aliases") or {}
     awards = context.get("award_names") or set()
-    played = context.get("box_players") or set()
     display = player.get("display") or player.get("gamertag")
     gamertag, identity = resolve_name(display, player.get("gamertag"), aliases)
     deal = player.get("deal") or ""
@@ -162,14 +161,6 @@ def evaluate_contract(player: dict, context: dict) -> list[dict]:
             "detail": "Player options are for award winners across all seasons.",
         })
 
-    # Rookie check only after alias resolution, and never for an unverified identity.
-    if identity != "unverified" and gamertag and norm(gamertag) not in played and not is_reserve(deal):
-        if re.search(r"new to the league|no box scores", note.lower()):
-            findings.append({
-                "code": "rookie_not_reserve",
-                "player": gamertag,
-                "detail": "New players signed right away must be on a reserve deal.",
-            })
     return findings
 
 

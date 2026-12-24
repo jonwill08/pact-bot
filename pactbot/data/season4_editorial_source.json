@@ -954,8 +954,8 @@
           null,
           "2 yrs \u00b7 signed Dec 17",
           "2 yrs",
-          "warn",
-          "New to the league: no box scores under this name. The rules say a new player signed right away has to be on a reserve contract, and this is a 2-year deal. Gamertag needed."
+          "ok",
+          "New to the league: no box scores under this name. Signed in the offseason, so no reserve contract is needed. Gamertag needed."
         ],
         [
           "M50",
@@ -966,14 +966,14 @@
           "EJ's one re-signing, after his team-option year ended. M50 is MellyDinero."
         ]
       ],
-      "fix": "Adds up: 10 of 13 tokens, 1 player option, 5 players, so EJ meets the 4-player minimum with 1 spot open. MellyDinero's 2 years is EJ's one re-signing. DeRay is the open question: he's new to the league, and a new player signed right away is supposed to be on a reserve contract. Flight came from Vee for Joker, Black00wo and Snacks. The 10:44 AM sheet's token question (5 posted, 6 added up) no longer matters."
+      "fix": "Adds up: 10 of 13 tokens, 1 player option, 5 players, so EJ meets the 4-player minimum with 1 spot open. MellyDinero's 2 years is EJ's one re-signing. DeRay is new to the league, and offseason signings can be on any deal. Flight came from Vee for Joker, Black00wo and Snacks. The 10:44 AM sheet's token question (5 posted, 6 added up) no longer matters."
     },
     {
       "team": "Team Vee",
       "used": 11,
       "cap": 12,
       "note": "Pre-Season 4 update, posted Dec 17 \u00b7 1:44 PM. Says 11 tokens used of 12.",
-      "fix": "Adds up: 11 of 12 tokens; 3 guaranteed starters (Joker, Killa, Sam: max 3); 2 player options (Joker, Killa); 6 players, the max. Sam_iwnl1's 2 years is Vee's one re-signing. Snacks is listed as back from retirement, so his 2 tokens count. Flight went to EJ for Joker, Black00wo and Snacks. StayPaidTwan had a year left but is gone, now on EJ; Vee letting him go isn't in #transactions. DonJ is the open question: he's new to the league and wasn't posted on a reserve contract.",
+      "fix": "Adds up: 11 of 12 tokens; 3 guaranteed starters (Joker, Killa, Sam: max 3); 2 player options (Joker, Killa); 6 players, the max. Sam_iwnl1's 2 years is Vee's one re-signing. Snacks is listed as back from retirement, so his 2 tokens count. Flight went to EJ for Joker, Black00wo and Snacks. StayPaidTwan had a year left but is gone, now on EJ; Vee letting him go isn't in #transactions. DonJ is new to the league, and offseason signings can be on any deal.",
       "rows": [
         [
           "Joker \ud83e\uddea\ud83c\udf40\ud83c\udfc6 (SG)",
@@ -1028,8 +1028,8 @@
           null,
           "1 yr \u00b7 signed Dec 17",
           "1 yr",
-          "warn",
-          "New to the league: no box scores under this name. The rules say a new player signed right away has to be on a reserve contract, and this wasn't posted as one. Gamertag needed."
+          "ok",
+          "New to the league: no box scores under this name. Signed in the offseason, so no reserve contract is needed. Gamertag needed."
         ]
       ]
     },
@@ -1093,8 +1093,8 @@
           null,
           "1 yr + team option \u00b7 signed Dec 17",
           "1 yr",
-          "warn",
-          "New to the league: no box scores under this name. The rules say a new player signed right away has to be on a reserve contract, and this wasn't posted as one. Also makes 7 players on Tone's sheet, over the 6-player max."
+          "ok",
+          "New to the league: no box scores under this name. Signed in the offseason, so no reserve contract is needed. Makes 7 players on Tone's sheet, the max besides the captain."
         ]
       ]
     },
@@ -1133,8 +1133,8 @@
           null,
           "1 yr + team option \u00b7 signed Dec 17",
           "1 yr",
-          "warn",
-          "No box scores under this name. If he's new to the league, the rules say a player signed right away has to be on a reserve contract."
+          "ok",
+          "No box scores under this name. Signed in the offseason, so no reserve contract is needed. Gamertag needed."
         ],
         [
           "Leek 2wavey",
@@ -1248,8 +1248,8 @@
           null,
           "2 yrs + team option \u00b7 signed Dec 17",
           "2 yrs",
-          "bad",
-          "Team options are only allowed on a 1-year deal that becomes a 1+1, so a 2-year deal can't carry one. No box scores under this name. If he's new to the league, the rules say a player signed right away has to be on a reserve contract."
+          "ok",
+          "No box scores under this name. Signed in the offseason, so no reserve contract is needed. Gamertag needed."
         ]
       ]
     },
