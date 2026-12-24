@@ -47,11 +47,14 @@ async def run() -> None:
     from . import link_requests
     link_requests.setup(tree, guild, asker, league)
     if asker.enabled:
-        log.info("@mention answers on (admins only), %d admin(s), %s model %s, chat model %s",
-                 len(asker.allowed) + len(asker.allowed_names), asker.agent.ai.provider, asker.model,
-                 asker.agent.ai.chat_model or asker.model)
+        ai, grok = asker.agent.ai, asker.banter.cfg
+        log.info("@mention answers on (admins only), %d admin(s). League work: %s. Jokes: %s.",
+                 len(asker.allowed) + len(asker.allowed_names), f"Claude {ai.model}" if ai.enabled else "off",
+                 f"Grok {grok.model}" if grok.enabled else "stock lines, Grok is off")
+        if env("AI_PROVIDER"):
+            log.warning("AI_PROVIDER is no longer used: Claude does league work and Grok does jokes. AI_OFF switches either off")
     else:
-        log.info("@mention answers off (set XAI_API_KEY (or ANTHROPIC_API_KEY with AI_PROVIDER=anthropic) and ALLOWED_USERNAMES or ALLOWED_USER_IDS to turn on)")
+        log.info("@mention answers and approvals off (set ALLOWED_USERNAMES or ALLOWED_USER_IDS to turn on)")
 
     watcher = media = None
     if asker.enabled:
@@ -163,7 +166,8 @@ async def run() -> None:
             except StateError:
                 log.warning("media questions not loaded yet; they load on first use")
 
-    tasks = [client.start(token), digest_loop(), league_sheet_loop()]
+    from .llm import check_claude
+    tasks = [client.start(token), check_claude(asker.agent.ai), digest_loop(), league_sheet_loop()]
     if game_center is not None:
         tasks.append(game_center.loop())
     from .editorial_http import install

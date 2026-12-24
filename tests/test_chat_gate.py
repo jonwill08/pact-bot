@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import discord
 from discord import app_commands
 
+from pactbot import llm
 from pactbot.ask import Asker
 from pactbot.commands import setup
 from pactbot.data import League
@@ -19,8 +20,7 @@ class StubAgent:
     def __init__(self, client, league):
         self.client = client
         self.league = league
-        self.model = "stub"
-        self.key = "k"
+        self.ai = llm.claude_config({"ANTHROPIC_API_KEY": "k"})
         self.answered = []
         self.ids = SimpleNamespace(
             load=AsyncMock(),

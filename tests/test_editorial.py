@@ -83,7 +83,7 @@ def test_hater_cannot_leave_the_court():
 @pytest.mark.asyncio
 async def test_fallback_narration_is_grounded():
     packets = season4_offseason_packets(SRC["TX"], SRC["CONTRACTS4"], SRC["FREE_AGENTS"])
-    cfg = llm.AIConfig("xai", "", "grok-4.7", llm.XAI_URL, "Grok")
+    cfg = llm.AIConfig("anthropic", "", "claude-test", llm.ANTHROPIC_URL, "Claude")
     mapping = {
         "algorithm-repeat": "historian",
         "ivflight-trade": "insider",
@@ -107,7 +107,7 @@ async def test_ai_failure_uses_fallback(monkeypatch):
             {"team": "Team EJ", "pts": 55, "players": [{"p": "IvFlight", "pts": 18, "reb": 3, "ast": 5, "stl": 0, "blk": 0, "to": 2, "fg": "7/14", "tp": "0/3", "ft": "4/4"}]},
         ],
     }, "s4", 2)
-    cfg = llm.AIConfig("xai", "k", "grok-4.7", llm.XAI_URL, "Grok")
+    cfg = llm.AIConfig("anthropic", "k", "claude-test", llm.ANTHROPIC_URL, "Claude")
 
     async def boom(*_a, **_k):
         raise httpx.TransportError("down")
@@ -145,7 +145,7 @@ async def test_dedupe_slug_stable():
         "d": "Dec 17", "team": "Team EJ", "type": "Trade",
         "who": ["IvFlight", "IICertifiedII"], "note": "Posted.",
     }], "s4", None)
-    cfg = llm.AIConfig("xai", "", "grok-4.7", llm.XAI_URL, "Grok")
+    cfg = llm.AIConfig("anthropic", "", "claude-test", llm.ANTHROPIC_URL, "Claude")
     a = await editorial.generate_for_facts("insider", facts, store=None, cfg=cfg)
     b = await editorial.generate_for_facts("insider", facts, store=None, cfg=cfg)
     assert a["fact_hash"] == b["fact_hash"]
@@ -155,7 +155,7 @@ async def test_dedupe_slug_stable():
 
 @pytest.mark.asyncio
 async def test_season4_sample_set(monkeypatch):
-    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     rows = await editorial.draft_season4_samples(SRC["TX"], SRC["CONTRACTS4"], SRC["FREE_AGENTS"])
     desks = {r["desk"] for r in rows}
     assert desks >= {"insider", "analyst", "hater", "historian", "reporter"}
@@ -168,7 +168,7 @@ async def test_season4_sample_set(monkeypatch):
 async def test_model_cannot_replace_verified_facts(monkeypatch):
     facts = packet_for_moves([{"id": "tx999", "date": "Dec 19", "team": "Team Cut",
                               "type": "Signed", "who": ["DemoGuard"], "note": "Posted."}], "s4", 2)
-    cfg = llm.AIConfig("xai", "k", "grok-4.7", llm.XAI_URL, "Grok")
+    cfg = llm.AIConfig("anthropic", "k", "claude-test", llm.ANTHROPIC_URL, "Claude")
     async def invented(*args, **kwargs):
         return json.dumps({"headline": "DemoGuard signed for 999 years", "dek": "Invented",
                            "paragraphs": [{"kind": "fact", "text": "DemoGuard signed for 999 years."},

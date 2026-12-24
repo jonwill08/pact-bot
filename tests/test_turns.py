@@ -85,7 +85,7 @@ def test_concurrent_turns_keep_their_own_games_and_sources(monkeypatch):
     ag = make_agent()
     barrier = asyncio.Barrier(2)
 
-    async def fake_call(http, tools, messages, max_tokens=4000):
+    async def fake_call(http, tools, messages, max_tokens=8000, system=None):
         first = messages[-1]["role"] == "user" and isinstance(messages[-1]["content"][0], dict) and messages[-1]["content"][0].get("type") == "text"
         if first:
             tag = messages[-1]["content"][0]["text"].split(": ")[1].split(" ")[0]

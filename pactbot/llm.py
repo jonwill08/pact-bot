@@ -1,13 +1,12 @@
-"""Which AI provider PactBot talks to, and the few places the two providers differ.
+"""The two AI providers and the line between them.
 
-Both providers are called through the same Anthropic-style Messages API, so the agent loop, the tool schemas and the
-image blocks are shared. xAI serves that API at https://api.x.ai/v1/messages (tool use and image blocks included).
+Claude does all league work: chat questions, screenshots, transactions, /find-missing, columns and press questions.
+Grok only answers plain jokes (see banter.py). Each has its own key, model and time limit, and neither stands in for
+the other: when one is down or off, its work is skipped or reported as unavailable.
 
-  AI_PROVIDER=xai | anthropic     default: xai when XAI_API_KEY is set, otherwise anthropic
-  XAI_API_KEY, XAI_MODEL          default model grok-4.7
-  XAI_CHAT_MODEL                  quicker model for plain @mention chat, default grok-4.20-0309-non-reasoning.
-                                  Set it to the same value as XAI_MODEL to use one model for everything.
-  ANTHROPIC_API_KEY, ANTHROPIC_MODEL   default claude-sonnet-5-5 (the rollback path)
+  ANTHROPIC_API_KEY, ANTHROPIC_MODEL   default claude-sonnet-5-6
+  XAI_API_KEY, XAI_CHAT_MODEL          default grok-4.20-0309-non-reasoning
+  AI_OFF                               "grok", "claude" or both (comma-separated) to switch them off
 """
 from __future__ import annotations
 
@@ -16,6 +15,7 @@ import base64
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass
 
 import httpx
@@ -23,11 +23,10 @@ import httpx
 log = logging.getLogger("pactbot.llm")
 
 XAI_URL = "https://api.x.ai/v1/messages"
-XAI_RESPONSES_URL = "https://api.x.ai/v1/responses"  # the xAI endpoint that takes a reasoning effort
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
-DEFAULT_XAI_MODEL = "grok-4.7"
-DEFAULT_XAI_CHAT_MODEL = "grok-4.20-0309-non-reasoning"
-DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5"
+ANTHROPIC_MODELS_URL = "https://api.anthropic.com/v1/models/"
+DEFAULT_GROK_MODEL = "grok-4.20-0309-non-reasoning"
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-6"
 
 RETRY_STATUSES = {429, 500, 502, 503, 504, 529}
 RETRY_DELAYS = (2.0, 6.0)  # seconds before the 2nd and 3rd attempt
@@ -41,7 +40,7 @@ class AIConfig:
     model: str
     url: str
     name: str      # what to call it in user-facing errors
-    chat_model: str = ""  # quicker model for plain chat; empty means use model
+    timeout: float = 180
 
     @property
     def enabled(self) -> bool:
@@ -51,35 +50,27 @@ class AIConfig:
         # xAI accepts the same x-api-key / anthropic-version headers as Anthropic.
         return {"x-api-key": self.key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
 
-    def tools(self, tools: list) -> list:
-        """xAI rejects an object schema with no "required" list (Anthropic doesn't care). Add empty ones."""
-        if self.provider != "xai":
-            return tools
-        return [{**t, "input_schema": _with_required(t.get("input_schema") or {"type": "object", "properties": {}})} for t in tools]
+
+class WrongProvider(RuntimeError):
+    """League work was about to go to an AI that isn't allowed to see it."""
 
 
-def _with_required(schema):
-    if isinstance(schema, list):
-        return [_with_required(s) for s in schema]
-    if not isinstance(schema, dict):
-        return schema
-    out = {k: _with_required(v) for k, v in schema.items()}
-    if out.get("type") == "object" and not isinstance(out.get("required"), list):
-        out["required"] = []
-    return out
+def _get(env, name: str) -> str:
+    return ((os.environ if env is None else env).get(name) or "").strip()
 
 
-def load_config(env=None) -> AIConfig:
-    env = os.environ if env is None else env
-    xai_key = (env.get("XAI_API_KEY") or "").strip()
-    want = (env.get("AI_PROVIDER") or "").strip().lower()
-    if want not in ("xai", "grok", "anthropic", "claude"):
-        want = "xai" if xai_key else "anthropic"
-    if want in ("xai", "grok"):
-        return AIConfig("xai", xai_key, (env.get("XAI_MODEL") or "").strip() or DEFAULT_XAI_MODEL, XAI_URL, "Grok",
-                        (env.get("XAI_CHAT_MODEL") or "").strip() or DEFAULT_XAI_CHAT_MODEL)
-    return AIConfig("anthropic", (env.get("ANTHROPIC_API_KEY") or "").strip(),
-                    (env.get("ANTHROPIC_MODEL") or "").strip() or DEFAULT_ANTHROPIC_MODEL, ANTHROPIC_URL, "Claude")
+def _off(env, name: str) -> bool:
+    return name in re.split(r"[,\s]+", _get(env, "AI_OFF").lower())
+
+
+def claude_config(env=None) -> AIConfig:
+    return AIConfig("anthropic", "" if _off(env, "claude") else _get(env, "ANTHROPIC_API_KEY"),
+                    _get(env, "ANTHROPIC_MODEL") or DEFAULT_CLAUDE_MODEL, ANTHROPIC_URL, "Claude")
+
+
+def grok_config(env=None) -> AIConfig:
+    return AIConfig("xai", "" if _off(env, "grok") else _get(env, "XAI_API_KEY"),
+                    _get(env, "XAI_CHAT_MODEL") or DEFAULT_GROK_MODEL, XAI_URL, "Grok", timeout=20)
 
 
 def _reason(r: httpx.Response, cfg: AIConfig) -> str:
@@ -94,14 +85,45 @@ def refused_access(e: Exception) -> bool:
             and str(e.request.url) in (XAI_URL, ANTHROPIC_URL))
 
 
-async def post_with_retry(http: httpx.AsyncClient, cfg: AIConfig, body: dict) -> httpx.Response:
-    """POST one Messages request. Rate limits, overloads and 5xx are retried twice; anything else is returned as is."""
-    r = None
+async def check_claude(cfg: AIConfig, http: httpx.AsyncClient | None = None) -> bool:
+    """Whether the key may use the model. Asks for the model's details, so nothing is generated or billed."""
+    if not cfg.enabled:
+        log.warning("Claude is off: league questions, transactions, columns and press questions are unavailable")
+        return False
+    client = http or httpx.AsyncClient(timeout=20)
+    try:
+        r = await client.get(ANTHROPIC_MODELS_URL + cfg.model, headers=cfg.headers())
+    except Exception as e:  # a failed check must never stop the bot from starting
+        log.warning("couldn't check the Claude model %s: %s", cfg.model, type(e).__name__)
+        return False
+    finally:
+        if http is None:
+            await client.aclose()
+    if r.status_code != 200:
+        log.error("the Anthropic key can't use %s (%s): %s", cfg.model, r.status_code, _reason(r, cfg))
+        return False
+    log.info("Claude model %s is available to this key", cfg.model)
+    return True
+
+
+async def post_with_retry(http: httpx.AsyncClient, cfg: AIConfig, body: dict, job: str = "league work") -> httpx.Response:
+    """POST one request for league work. Claude only: anything else raises before a byte is sent."""
+    if cfg.provider != "anthropic" or cfg.url != ANTHROPIC_URL:
+        raise WrongProvider(f"{job} can only go to Claude")
+    return await send(http, cfg, body, job)
+
+
+async def send(http: httpx.AsyncClient, cfg: AIConfig, body: dict, job: str) -> httpx.Response:
+    """POST one Messages request. Rate limits, overloads and 5xx are retried twice; anything else is returned as is.
+
+    Logs what kind of call it was and what it cost, never what was said."""
+    r, started = None, time.monotonic()
     for attempt in range(len(RETRY_DELAYS) + 1):
         try:
             r = await http.post(cfg.url, headers=cfg.headers(), json=body)
         except (httpx.TimeoutException, httpx.TransportError) as e:
             if attempt >= len(RETRY_DELAYS):
+                _log_call(cfg, body, job, started, type(e).__name__)
                 raise
             log.warning("%s API %s, retrying", cfg.name, type(e).__name__)
             await asyncio.sleep(RETRY_DELAYS[attempt])
@@ -109,6 +131,7 @@ async def post_with_retry(http: httpx.AsyncClient, cfg: AIConfig, body: dict) ->
         if r.status_code not in RETRY_STATUSES or attempt >= len(RETRY_DELAYS):
             if r.status_code >= 400:
                 log.warning("%s API %s for model %s: %s", cfg.name, r.status_code, body.get("model"), _reason(r, cfg))
+            _log_call(cfg, body, job, started, str(r.status_code), r)
             return r
         wait = RETRY_DELAYS[attempt]
         try:
@@ -120,8 +143,27 @@ async def post_with_retry(http: httpx.AsyncClient, cfg: AIConfig, body: dict) ->
     return r
 
 
-def has_images(messages: list) -> bool:
-    return next(_image_blocks(messages), None) is not None
+def _log_call(cfg: AIConfig, body: dict, job: str, started: float, outcome: str, r: httpx.Response | None = None) -> None:
+    data = {}
+    if r is not None and r.status_code == 200:
+        try:
+            data = r.json()
+        except ValueError:
+            outcome = "not JSON"
+    data = data if isinstance(data, dict) else {}
+    usage = data.get("usage") or {}
+    tools = [b.get("name") for b in data.get("content") or [] if isinstance(b, dict) and b.get("type") == "tool_use"]
+    log.info("AI call: %s, %s %s, %s, stop=%s, tools=%s, %.1fs, %s in / %s out tokens", job, cfg.name, body.get("model"), outcome,
+             data.get("stop_reason"), ",".join(map(str, tools)) or "none", time.monotonic() - started,
+             usage.get("input_tokens", "?"), usage.get("output_tokens", "?"))
+
+
+def drop_thinking(messages: list) -> None:
+    """Take every thinking block out, in place. Claude refuses them once anything sent before them has changed."""
+    for m in messages:
+        if m.get("role") == "assistant" and isinstance(m.get("content"), list):
+            kept = [b for b in m["content"] if not (isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking"))]
+            m["content"] = kept or [{"type": "text", "text": "(no text)"}]
 
 
 def _image_blocks(messages: list):
@@ -181,46 +223,27 @@ def swap_images_for_note(messages: list) -> bool:
     return hit
 
 
-async def _complete_with_effort(http: httpx.AsyncClient, cfg: AIConfig, system: str, user: str, max_tokens: int, effort: str) -> str | None:
-    """One xAI Responses call at a set reasoning effort. None when xAI turned the request down."""
-    r = await http.post(XAI_RESPONSES_URL, headers={"authorization": f"Bearer {cfg.key}"}, json={
-        "model": cfg.model, "instructions": system, "input": user, "reasoning": {"effort": effort},
-        "max_output_tokens": max_tokens, "store": False})
-    if r.status_code >= 400:
-        log.warning("%s API %s at %s effort for model %s: %s", cfg.name, r.status_code, effort, cfg.model, _reason(r, cfg))
-        return None
-    parts = [c.get("text") or "" for item in r.json().get("output") or [] if item.get("type") == "message"
-             for c in item.get("content") or [] if c.get("type") == "output_text"]
-    return "\n".join(p for p in parts if p).strip()
-
-
-async def complete_text(http: httpx.AsyncClient, cfg: AIConfig, system: str, user: str, max_tokens: int = 8000,
-                        effort: str | None = None) -> str:
-    """One non-tool Messages call. Empty string when the provider is off or the body has no text.
-    max_tokens leaves room for the model's reasoning as well as the answer.
-    effort ("low", "medium", "high"): how long Grok's main model thinks first. Left out, it uses its slowest default."""
+async def complete_text(http: httpx.AsyncClient, cfg: AIConfig, system: str, user: str, max_tokens: int = 16000,
+                        effort: str = "medium", job: str = "writing") -> str:
+    """One Claude call without tools. Empty string when Claude is off, refuses, or the body has no text.
+    max_tokens leaves room for the model's reasoning as well as the answer. effort: "low", "medium" or "high"."""
     if not cfg.enabled:
         return ""
-    if effort and cfg.provider == "xai" and cfg.model != cfg.chat_model:
-        text = await _complete_with_effort(http, cfg, system, user, max_tokens, effort)
-        if text:
-            return text
-    body = {
+    r = await post_with_retry(http, cfg, {
         "model": cfg.model,
         "max_tokens": max_tokens,
         "system": system,
+        "output_config": {"effort": effort},
         "messages": [{"role": "user", "content": [{"type": "text", "text": user}]}],
-    }
-    r = await post_with_retry(http, cfg, body)
+    }, job)
     if r.status_code >= 400:
-        log.warning("%s editorial complete failed: %s", cfg.name, r.status_code)
         return ""
     data = r.json()
-    parts = []
-    for block in data.get("content") or []:
-        if isinstance(block, dict) and block.get("type") == "text" and block.get("text"):
-            parts.append(block["text"])
-    text = "\n".join(parts).strip()
+    text = "\n".join(b["text"] for b in data.get("content") or []
+                     if isinstance(b, dict) and b.get("type") == "text" and b.get("text")).strip()
+    if data.get("stop_reason") == "refusal":
+        log.warning("%s declined the %s request", cfg.name, job)
+        return ""
     if not text or data.get("stop_reason") == "max_tokens":
-        log.warning("%s editorial reply was %s (stop_reason %s)", cfg.name, "cut off" if text else "empty", data.get("stop_reason"))
+        log.warning("%s reply for %s was %s (stop_reason %s)", cfg.name, job, "cut off" if text else "empty", data.get("stop_reason"))
     return text

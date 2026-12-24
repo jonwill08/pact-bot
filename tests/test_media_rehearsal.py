@@ -20,12 +20,12 @@ from tests.test_graphics import game as finals
 from tests.test_league_schema import LocalPostgres
 from tests.test_my_pact_auth import AUTH_STUB, MIG_004, MIG_007
 
-CFG = llm.AIConfig("xai", "test-key", "grok-test", "https://ai.test/v1/messages", "Grok")
+CFG = llm.AIConfig("anthropic", "test-key", "claude-test", llm.ANTHROPIC_URL, "Claude")
 GAME = {"id": 401, "label": "Game 1", "date": "Dec 22", **{k: v for k, v in finals().items() if k == "sides"}}
 
 
 def writer(monkeypatch, *paragraphs):
-    async def complete(http, cfg, system, user, max_tokens=1800, effort=None):
+    async def complete(http, cfg, system, user, max_tokens=16000, effort="medium", job=""):
         return json.dumps({"headline": "x", "dek": "y", "paragraphs": [{"kind": "opinion", "text": t} for t in paragraphs]})
     monkeypatch.setattr(llm, "complete_text", complete)
 
@@ -50,7 +50,7 @@ def test_automatic_columns_lead_with_the_news():
     move = {"id": "m1", "d": "Dec 17", "team": "Team Tre", "type": "Signed", "who": ["X-iEatBots-X"],
             "note": "Tre signs X-iEatBots-X to 1 year. Posted in transactions."}
     facts = packet_for_moves([move], "s4", 1)
-    signing = asyncio.run(editorial.narrate("insider", facts, cfg=llm.AIConfig("xai", "", "", "", "Grok")))
+    signing = asyncio.run(editorial.narrate("insider", facts, cfg=llm.AIConfig("anthropic", "", "", "", "Claude")))
     assert signing["headline"] == "Tre signs X-iEatBots-X to 1 year."
 
 
@@ -106,8 +106,7 @@ def test_an_approved_game_posts_one_picture(monkeypatch):
 def test_an_approved_trade_posts_both_teams_and_drafts_a_column(monkeypatch):
     monkeypatch.setenv("GRAPHICS_ANNOUNCE", "1")
     monkeypatch.setenv("EDITORIAL_AUTO_GENERATE", "1")
-    monkeypatch.setenv("AI_PROVIDER", "xai")
-    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     writer(monkeypatch, "Demo wanted a different look.", "DemoGuard is on Champ now.", "Somebody has to replace that.")
     drawn = []
     monkeypatch.setattr("pactbot.graphics_post.render_png", lambda p: drawn.append(p) or render_png(p))
@@ -143,15 +142,11 @@ def test_an_approved_trade_posts_both_teams_and_drafts_a_column(monkeypatch):
 
 
 def test_the_writer_gets_time_and_room_to_reason(monkeypatch):
-    """Grok took longer than the old 45 seconds on the first live column, three times in a row."""
+    """The first live columns took longer than the old 45 seconds, three times in a row."""
     seen = {}
 
-    async def refused(http, cfg, system, user, max_tokens, effort):
-        seen["effort"] = effort
-    monkeypatch.setattr(llm, "_complete_with_effort", refused)
-
-    async def post(http, cfg, body):
-        seen.update(timeout=http.timeout.read, max_tokens=body["max_tokens"])
+    async def post(http, cfg, body, job):
+        seen.update(timeout=http.timeout.read, max_tokens=body["max_tokens"], effort=body["output_config"]["effort"])
         reply = {"paragraphs": [{"kind": "opinion", "text": "Ace was a passenger."}]}
         return httpx.Response(200, json={"stop_reason": "end_turn", "content": [
             {"type": "thinking", "thinking": "..."}, {"type": "text", "text": json.dumps(reply)}]})

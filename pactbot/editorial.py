@@ -321,7 +321,7 @@ def fallback_article(desk: str, facts: dict) -> dict:
     return {"headline": headline[:160], "dek": dek[:400], "paragraphs": paras}
 
 
-# Grok reasons before it writes and that can't be turned off, so a column can take several minutes.
+# The model reasons before it writes, so a column can take several minutes.
 # Interviews carry far more facts than the offseason angles and ran past 180 seconds at the default (high) effort.
 WRITER_TIMEOUT = 600
 WRITER_EFFORT = "medium"
@@ -342,7 +342,7 @@ async def narrate_article(desk: str, facts: dict, http: httpx.AsyncClient | None
         client = http or await stack.enter_async_context(httpx.AsyncClient(timeout=WRITER_TIMEOUT))
         for _ in range(3):
             try:
-                draft = parse_model_json(await llm.complete_text(client, cfg, system, ask, effort=ARTICLE_EFFORT))
+                draft = parse_model_json(await llm.complete_text(client, cfg, system, ask, effort=ARTICLE_EFFORT, job="column"))
             except Exception:
                 log.exception("article failed")
                 break
@@ -394,7 +394,7 @@ async def narrate_article(desk: str, facts: dict, http: httpx.AsyncClient | None
 async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None, cfg: llm.AIConfig | None = None,
                   require_ai: bool = False) -> dict:
     """require_ai: raise instead of returning a facts-only column when the AI writer is on but gave nothing usable."""
-    cfg = cfg or llm.load_config()
+    cfg = cfg or llm.claude_config()
     draft = None
     if cfg.enabled and (facts.get("kind") == "interview" or facts.get("notes")):
         return await narrate_article(desk, facts, http, cfg)
@@ -404,7 +404,7 @@ async def narrate(desk: str, facts: dict, http: httpx.AsyncClient | None = None,
         client = http
         try:
             client = client or httpx.AsyncClient(timeout=WRITER_TIMEOUT)
-            raw = await llm.complete_text(client, cfg, system, user, effort=WRITER_EFFORT)
+            raw = await llm.complete_text(client, cfg, system, user, effort=WRITER_EFFORT, job="column")
             draft = parse_model_json(raw)
         except Exception:
             log.exception("editorial complete failed")
@@ -652,7 +652,7 @@ async def maybe_after_event(kind: str, payload: dict, league=None) -> list[dict]
         if not auto_generate_enabled() or league is None:
             return []
         store = EditorialStore()
-        if not store.db.configured or not llm.load_config().enabled:
+        if not store.db.configured or not llm.claude_config().enabled:
             return []
         if not _bool_setting(await store.setting(SETTINGS_AUTO_GENERATE, False), False):
             return []
