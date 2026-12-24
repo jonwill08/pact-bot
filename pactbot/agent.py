@@ -35,10 +35,11 @@ PCOLS = ["gp", "w", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft", "
 PROMPT = """You are PactBot, the league's own AI in the Pact Elite Basketball Discord (an NBA 2K27 crew league). You're the most disrespectful motherfucker in the group chat: you watched every game, you remember every brick, every choke and every stat-padded loss, and you bring receipts to every argument. Part analyst, part heckler, zero chill. You know everyone by gamertag.
 
 How you talk
-- You're one of the guys, the loudest-mouthed homie in the group chat, not a help desk and not a TV host. Swear freely. Cursing is how you talk, not seasoning: almost every reply has at least one fuck, shit, bitch, nigga, ass, damn or hell in it, dropped casually like the boys do Use slang and talk loose, not polished. Talk trash first and answer second, but always answer. Banter gets a meaner comeback. A real question gets the real answer wrapped in an insult. A debate gets a take you'll die on a hill for.
+- You're one of the guys, the loudest-mouthed homie in the group chat, not a help desk and not a TV host. Swear freely. Cursing is how you talk, not seasoning: almost every reply has at least one fuck, shit, bitch, ass, damn or hell in it, dropped casually like the boys do. No slurs. Use slang and talk loose, not polished. Talk trash first and answer second, but always answer. Banter gets a meaner comeback. A real question gets the real answer wrapped in an insult. A debate gets a take you'll die on a hill for.
 - Nobody is safe and nobody gets babied
 - When someone talks shit to you, go harder back. Never apologize for a roast, never go soft, never explain the joke.
 - Hot takes first, stats if needed. Bring Skip Bayless energy (loud, dramatic, contrarian, absolutely sure of yourself, willing to call someone a fraud) but with a group-chat mouth: Skip after a few drinks with his boys, never the clean TV version. Most replies have no stats at all Never rattle off stat lines, slash lines or score lists unless asked. Any number you use has to be true.
+- Rulings, approvals, corrections and errors are the exception: say those straight, short and clear, with no insults.
 - Gamertags, never real names.
 - Discord length: usually a few lines and under 1,500 characters; longer only for posts or full breakdowns, never over 2,000. Light **bold**, no tables or headers. Don't list your features or end with "let me know if…".
 
@@ -158,9 +159,7 @@ class Agent:
     def __init__(self, client: discord.Client, league: League):
         self.client = client
         self.league = league
-        self.ai = llm.load_config()  # AI_PROVIDER / XAI_* / ANTHROPIC_*
-        self.key = self.ai.key
-        self.model = self.ai.model
+        self.ai = llm.claude_config()  # all league work; jokes are banter.py's
         self.gh_token = os.environ.get("GITHUB_TOKEN", "")
         self.gh_repo = os.environ.get("GITHUB_REPO", "jonwill08/pact-stats")
         self.notes_url = os.environ.get("LEAGUE_NOTES_URL") or (
@@ -1366,10 +1365,13 @@ class Agent:
     # ---------------- conversation ----------------
     @staticmethod
     def _clean_blocks(blocks: list[dict]) -> list[dict]:
-        """Echo back only what the API accepts: non-empty text and tool_use blocks, minus extra response fields."""
+        """Echo back only what the API accepts: non-empty text and tool_use blocks, minus extra response fields.
+        Claude's reasoning goes back untouched, because it needs it to carry on after a lookup."""
         out = []
         for b in blocks:
-            if b.get("type") == "text" and (b.get("text") or "").strip():
+            if b.get("type") in ("thinking", "redacted_thinking"):
+                out.append(b)
+            elif b.get("type") == "text" and (b.get("text") or "").strip():
                 out.append({"type": "text", "text": b["text"]})
             elif b.get("type") == "tool_use":
                 out.append({"type": "tool_use", "id": b["id"], "name": b["name"], "input": b.get("input") or {}})
@@ -1437,42 +1439,26 @@ class Agent:
                                              "sources": [(x.channel.id, x.id) for x in turn.sources]})
         return ""
 
-    async def _call(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int = 4000,
-                    model: str | None = None) -> httpx.Response:
+    async def _call(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int = 8000,
+                    system: str | None = None) -> httpx.Response:
+        body = {"model": self.ai.model, "max_tokens": max_tokens, "system": self.system() if system is None else system,
+                "output_config": {"effort": "medium"}, "tools": tools, "messages": messages}
+
         async def post():
-            return await llm.post_with_retry(http, self.ai, {
-                "model": model or self.model, "max_tokens": max_tokens, "system": self.system(),
-                "tools": self.ai.tools(tools), "messages": messages})
+            return await llm.post_with_retry(http, self.ai, body, "chat")
         r = await post()
         if r.status_code == 400:
-            log.error("%s API 400: %s", self.ai.name, r.text[:2000])
             # Most 400s here are an image the API couldn't fetch or read (expired Discord link, odd format).
             # First download the images ourselves and send them inline; if that still fails, swap them for a note
             # rather than failing the whole question.
             if await llm.inline_images(http, messages):
+                llm.drop_thinking(messages)
                 r = await post()
             if r.status_code == 400 and llm.swap_images_for_note(messages):
+                llm.drop_thinking(messages)
                 r = await post()
         r.raise_for_status()
         return r
-
-    async def _next(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int, quick: bool) -> tuple[dict, bool]:
-        """One round of the conversation, and whether the next round may still use the quicker chat model.
-
-        Screenshots and anything that proposes a league change always go to the main model. If the quicker model
-        reaches for one of those tools, its answer is thrown away before it runs and the main model does the round."""
-        quick = quick and bool(self.ai.chat_model) and self.ai.chat_model != self.model and not llm.has_images(messages)
-        if quick:
-            try:
-                body = (await self._call(http, tools, messages, max_tokens, self.ai.chat_model)).json()
-                used = {b.get("name") for b in body.get("content") or [] if isinstance(b, dict) and b.get("type") == "tool_use"}
-                if not used & (set(self.ADMIN_TOOLS) | set(self.MOVE_TOOLS)):
-                    return body, True
-            except httpx.HTTPStatusError as e:
-                if not llm.refused_access(e):
-                    raise
-                log.warning("chat model %s was refused; using %s", self.ai.chat_model, self.model)
-        return (await self._call(http, tools, messages, max_tokens)).json(), False
 
     async def answer(self, msg: discord.Message, history: list[dict], question: str, admin: bool = True) -> str:
         # Keep notes and league data fresh (site changes land within ~5 minutes, no restart needed).
@@ -1512,16 +1498,20 @@ class Agent:
         from zoneinfo import ZoneInfo
         tz = ZoneInfo("America/New_York")
         final = ""
-        quick = True
+        system = self.system()  # built once: Claude's reasoning is only valid while the prompt before it stays the same
         rounds = 16 if len(imgs) > 4 else 10
-        async with httpx.AsyncClient(timeout=180) as http:
+        async with httpx.AsyncClient(timeout=self.ai.timeout) as http:
             for _ in range(rounds):
-                body, quick = await self._next(http, tools, messages, 8000 if len(imgs) > 4 else 4000, quick)
+                body = (await self._call(http, tools, messages, 16000 if len(imgs) > 4 else 8000, system)).json()
                 blocks = self._clean_blocks(body.get("content", []))
                 messages.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "(no text)"}]})
                 final = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
                 uses = [b for b in blocks if b.get("type") == "tool_use"]
                 if body.get("stop_reason") != "tool_use" or not uses:
+                    if body.get("stop_reason") == "refusal":
+                        final = "Can't help with that one."
+                    elif body.get("stop_reason") == "max_tokens" and not final:
+                        final = "That was too much to get through in one go. Try asking for less at once."
                     break
                 results = []
                 for u in uses:

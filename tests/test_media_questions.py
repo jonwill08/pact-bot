@@ -22,7 +22,7 @@ from tests.test_league_schema import LocalPostgres, connect
 from tests.test_my_pact_auth import apply_auth_stack
 
 ROOT = Path(__file__).resolve().parents[1]
-CFG = llm.AIConfig("xai", "k", "big", llm.XAI_URL, "Grok", "quick")
+CFG = llm.AIConfig("anthropic", "k", "claude-test", llm.ANTHROPIC_URL, "Claude")
 GOOD_QS = ["How does it feel being the guy everybody hunts now?", "Which defender gave you the most trouble?",
            "What are you still chasing?", "Who on your roster gets overlooked?", "Why should anybody believe you do it again?"]
 
@@ -94,7 +94,7 @@ def league():
 
 
 def article(facts):
-    """A clean article in the shape Grok is asked for."""
+    """A clean article in the shape the AI is asked for."""
     who = facts["player"]
     return {"headline": f"{who} isn't backing down", "dek": "The rest of the league has been told.",
             "paragraphs": [f"{who} walked in calm and stayed that way.", *(f'"{qa["answer"]}" {who} said.' for qa in facts["interview"]),
@@ -106,7 +106,7 @@ def ai(monkeypatch):
     """Fake AI writer: questions or a column, whichever the prompt is for."""
     calls = []
 
-    async def fake(http, cfg, system, prompt, max_tokens=8000, effort=None):
+    async def fake(http, cfg, system, prompt, max_tokens=16000, effort="medium", job=""):
         calls.append((cfg.model, system, prompt))
         if "You are the editor" in system:
             return json.dumps({"keep": list(range(1, len(re.findall(r"^\d+\. ", prompt.split("QUESTIONS\n")[1], re.M)) + 1)), "cut": {}})
@@ -254,7 +254,7 @@ def write(count=2, desk="reporter", **kw):
 def test_the_editor_picks_and_orders_the_questions(monkeypatch):
     calls = scripted(monkeypatch, {"questions": GOOD_QS}, {"keep": [4, 2], "cut": {"1": "asked of everybody"}})
     assert write() == ([GOOD_QS[3], GOOD_QS[1]], True)
-    assert [c[0] for c in calls] == ["big", "big"]             # both passes use the stronger model
+    assert [c[0] for c in calls] == ["claude-test", "claude-test"]
     assert "defending champions" in calls[0][2] and "defending champions" in calls[1][2]
 
 
@@ -277,11 +277,9 @@ def test_unedited_questions_are_labeled(monkeypatch):
     assert "closely" not in media.review_text({**s, "edited": True})
 
 
-def test_the_quick_model_only_steps_in_when_the_main_one_gives_nothing(monkeypatch):
-    calls = scripted(monkeypatch, "", {"questions": GOOD_QS}, {"keep": [1, 2]})
-    assert write() == (GOOD_QS[:2], True) and [c[0] for c in calls] == ["big", "quick", "big"]
-    scripted(monkeypatch, "", "")
-    assert write() == ([], True)
+def test_no_other_model_steps_in_when_the_writer_gives_nothing(monkeypatch):
+    calls = scripted(monkeypatch, "")
+    assert write()[0] == [] and len(calls) == 1
 
 
 def test_post_pings_only_the_player_and_saves(league, ai):
@@ -291,7 +289,7 @@ def test_post_pings_only_the_player_and_saves(league, ai):
     assert [u.id for u in post.mentions.users] == [7] and post.mentions.everyone is False
     saved = m.agent.state.files["media.json"][0]["sessions"][str(post.id)]
     assert saved["player"] == "JohnnyNoHands" and saved["status"] == "open"
-    assert ai[0][0] == "big" and "the repeat" in ai[0][2]
+    assert ai[0][0] == "claude-test" and "the repeat" in ai[0][2]
 
 
 def test_nobody_is_pinged_before_an_admin_approves(league, ai):
@@ -770,7 +768,7 @@ def test_article_is_sent_back_then_trimmed_or_refused(monkeypatch):
         left = list(drafts)
         asked.clear()
 
-        async def fake(http, cfg, system, prompt, max_tokens=8000, effort=None):
+        async def fake(http, cfg, system, prompt, max_tokens=16000, effort="medium", job=""):
             asked.append(prompt)
             return json.dumps(left.pop(0))
         monkeypatch.setattr(llm, "complete_text", fake)
@@ -849,29 +847,20 @@ def test_old_transcript_drafts_are_rewritten_in_place(league, ai, store):
 
 # ---------------- the AI call
 
-def test_effort_uses_the_responses_api_and_falls_back():
+def test_effort_goes_to_claude_and_a_refusal_counts_as_nothing():
     import httpx
-    seen = []
+    seen, stop = [], "end_turn"
 
     def handler(req):
-        body = json.loads(req.content)
-        seen.append((str(req.url), body.get("reasoning")))
-        if str(req.url) == llm.XAI_RESPONSES_URL:
-            if refuse:
-                return httpx.Response(400, json={"error": "no"})
-            return httpx.Response(200, json={"status": "completed", "output": [{"type": "reasoning"}, {"type": "message", "content": [{"type": "output_text", "text": "hi"}]}]})
-        return httpx.Response(200, json={"content": [{"type": "text", "text": "old way"}]})
+        seen.append((str(req.url), json.loads(req.content)["output_config"]))
+        return httpx.Response(200, json={"stop_reason": stop, "content": [{"type": "thinking", "thinking": "", "signature": "s"}, {"type": "text", "text": "hi"}]})
 
-    async def go(cfg, effort):
+    async def go(effort):
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler), trust_env=False) as http:
-            return await llm.complete_text(http, cfg, "s", "u", effort=effort)
-    refuse = False
-    assert run(go(CFG, "medium")) == "hi" and seen == [(llm.XAI_RESPONSES_URL, {"effort": "medium"})]
-    refuse = True
-    assert run(go(CFG, "medium")) == "old way"
-    seen.clear()
-    from dataclasses import replace
-    assert run(go(replace(CFG, model="quick"), "low")) == "old way" and seen == [(llm.XAI_URL, None)]  # the chat model takes no effort
+            return await llm.complete_text(http, CFG, "s", "u", effort=effort)
+    assert run(go("low")) == "hi" and seen == [(llm.ANTHROPIC_URL, {"effort": "low"})]
+    stop = "refusal"
+    assert run(go("low")) == ""
 
 
 # ---------------- commands
@@ -915,14 +904,14 @@ def test_chat_request_finds_the_player(league, ai):
 
 def test_chat_tool_runs_from_a_tag_and_adds_no_extra_reply(league, monkeypatch):
     from pactbot.agent import Agent as Real
-    monkeypatch.setenv("XAI_API_KEY", "k")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
     agent = Real(SimpleNamespace(user=None), league)
     agent.refresh_notes = agent.memory.load = agent.ids.load = AsyncMock()
     agent.collect_images = AsyncMock(return_value=[])
     agent.media = SimpleNamespace(ask_from_chat=AsyncMock(return_value=""))
     turns = [{"stop_reason": "tool_use", "content": [{"type": "tool_use", "id": "t", "name": "media_questions", "input": {"player": "Johnny"}}]},
              {"stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}]}]
-    monkeypatch.setattr(agent, "_next", AsyncMock(side_effect=[(t, True) for t in turns]))
+    monkeypatch.setattr(agent, "_call", AsyncMock(side_effect=[SimpleNamespace(json=lambda t=t: t) for t in turns]))
     monkeypatch.setattr("pactbot.channels.reply_chain", AsyncMock(return_value=[]))
     assert run(agent.answer(SimpleNamespace(author=ADMIN), [], "media questions for Johnny")) == ""
     assert agent.media.ask_from_chat.call_args.args[1] == {"player": "Johnny"}
