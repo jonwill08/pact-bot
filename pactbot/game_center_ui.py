@@ -16,6 +16,7 @@ import discord
 from discord import app_commands
 
 from .game_center import WINDOWS, GameCenter, Refused, plural, read_official
+from .game_night import GameNight, channel_id
 from .state import StateError
 
 log = logging.getLogger("pactbot.game_center")
@@ -177,9 +178,14 @@ class Desk:
         self.games_at: float | None = None
         self.unlinked: set | None = None  # posts with a result the published site doesn't have yet
         self.tasks: set = set()
+        home = channel_id()
+        self.night = GameNight(asker.agent.state, league, home) if home else None
+        self.last_official = None  # the newest good reading of the approved games
 
     async def official(self):
-        return await read_official(self.asker.agent._gh)
+        off = await read_official(self.asker.agent._gh)
+        self.last_official = off or self.last_official
+        return off
 
     def box_link(self, season: str):
         """Link to a game on the site, once the published site has it."""
@@ -284,6 +290,9 @@ class Desk:
                         pass
             except StateError as e:
                 log.warning("game center posts not updated: %s", e)
+                return
+            if self.night:
+                await self.night.deliver(self.channel, self.last_official, self.box_link, getattr(self.client.user, "id", None))
 
     async def _draw(self, ready_id) -> None:
         v = await self.gc.view(ready_id)
@@ -340,10 +349,15 @@ class Desk:
 
     async def end_test(self) -> str:
         async with self.post_lock:  # so no post goes up while the test is being erased
-            kept = 0
-            for channel_id, message_id in await self.gc.end_test():
+            kept, extra = 0, []
+            if self.night:
                 try:
-                    await (await self.channel(channel_id)).get_partial_message(int(message_id)).delete()
+                    extra = await self.night.test_posts()
+                except StateError as e:
+                    log.warning("game night test posts not found: %s", e)
+            for where, message_id in await self.gc.end_test() + extra:
+                try:
+                    await (await self.channel(where)).get_partial_message(int(message_id)).delete()
                 except discord.NotFound:
                     pass
                 except discord.HTTPException as e:
@@ -490,8 +504,20 @@ def setup(tree: app_commands.CommandTree, client: discord.Client, guild: discord
             for k in st["bookings"]:
                 lines.append(f"**{k['a']} vs {k['b']}** · {k['done']} of {k['games'] - k['released']} recorded · {k['status']} · `{k['booking_id']}`"
                              + (f"\n⚠️ {k['review_note']}" if k["review_note"] else ""))
-            return "\n".join(lines + ([] if st["bookings"] else ["No open bookings."]))[:1990]
+            lines += [] if st["bookings"] else ["No open bookings."]
+            return "\n".join(lines + await night_status(inter))[:1990]
         await desk.answer(inter, work())
+
+    async def night_status(inter) -> list[str]:
+        if not desk.night:
+            return ["Game Night: off"]
+        try:
+            ch = await desk.channel(desk.night.home)
+            lacks = missing_permissions(ch.permissions_for(inter.guild.me))
+            wrong = ([f"in {ch.mention} I need {', '.join(lacks)}"] if lacks else []) + await desk.night.problems()
+            return [f"Game Night: previews and reviews go in {ch.mention}" + "".join(f"\n⚠️ {w}" for w in wrong)]
+        except (discord.HTTPException, StateError) as e:
+            return [f"Game Night: ⚠️ can't post. {type(e).__name__}: {e}"]
 
     async def booking_choices(inter: discord.Interaction, current: str):
         if not asker.ok(inter.user):

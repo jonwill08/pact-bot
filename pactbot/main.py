@@ -66,6 +66,7 @@ async def run() -> None:
     from . import game_center_ui
     game_center = game_center_ui.setup(tree, client, guild, asker, league, site)
     log.info("Game Center %s", "on" if game_center else "off (GAME_CENTER is not 1)")
+    log.info("Game Night %s", "on" if game_center and game_center.night else "off (GAME_NIGHT_CHANNEL is not set)")
 
     @client.event
     async def on_message(message: discord.Message):
