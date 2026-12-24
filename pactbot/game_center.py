@@ -47,6 +47,7 @@ class Official:
     season: str
     final: bool
     games: list[dict] = field(default_factory=list)
+    boxes: dict[int, dict] = field(default_factory=dict)  # the same games by id, as published, with every player's line
 
 
 def plural(n: int) -> str:
@@ -73,15 +74,16 @@ async def read_official(gh) -> Official | None:
         season = f"s{int(meta['recording_season'])}"
         info = meta.get(season) or {}
         playoff = {int(i) for i in info.get("playoff_ids") or []}
-        rows = []
+        rows, boxes = [], {}
         for g in await load("games.json" if season == "s1" else f"games_{season}.json"):
             if int(g["id"]) in playoff:
                 continue
             a, b = g["sides"]
             rows.append({"id": int(g["id"]), "date": g.get("date") or "", "sides": [(a["team"], int(a["pts"])), (b["team"], int(b["pts"]))]})
+            boxes[int(g["id"])] = g
         if len({r["id"] for r in rows}) != len(rows):
             raise ValueError("a game id appears twice")
-        return Official(season, is_playoffs(info), rows)
+        return Official(season, is_playoffs(info), rows, boxes)
     except Exception:
         log.exception("couldn't read the approved games")
         return None

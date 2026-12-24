@@ -607,6 +607,32 @@ takes the commands away. `migrations/009_game_center_rollback.sql` deletes only 
 **Testing.** `pytest tests/test_game_center.py tests/test_game_center_discord.py` runs the rules on a throwaway Postgres
 and the whole button flow on a pretend Discord. Neither touches the network.
 
+## Game Night (matchup previews and reviews, off by default)
+
+When Game Center books a matchup, PactBot posts a preview in the main chat: a headline, both teams' stats, their past
+meetings and one question. Each game gets its own review once an admin approves its box score, and the last one says how the
+matchup ended. It never pings, never names a winner before approval, and never records or changes a result.
+
+**Turning it on, in this order.** Nothing below happens on deploy. Game Center must already be on.
+
+1. Apply `migrations/011_game_night.sql` (needs 009). It adds one private table and nothing public.
+2. In the chat it will post in, give the bot **View Channel**, **Send Messages**, **Embed Links** and **Read Message History**.
+3. Set `GAME_NIGHT_CHANNEL` to that channel's id and restart. `/game-center-status` shows the channel and anything missing.
+
+Matchups booked before it was turned on are left alone. During `/game-center-test` its posts go in the test channel, say
+TEST, and are erased with the test.
+
+**What it won't say.** A line whose numbers are missing is left out: a graded-out or incomplete box score gets no team
+stats. Season averages match the site's team stats page and switch to the new season once both teams have played four games.
+Who is playing tonight isn't known, so a preview only uses results, current rosters and trades.
+
+**Corrections.** Posts are edited, never repeated. A changed box score marks its review "Corrected". A result that was removed
+or needs an admin takes its claims down until it's settled. If a send might have failed, the bot looks through the channel for
+it before trying again. A failure here never blocks a booking or an approval.
+
+**Turning it off.** Clear `GAME_NIGHT_CHANNEL` and restart. `migrations/011_game_night_rollback.sql` then removes its table.
+`pytest tests/test_game_night.py` covers all of this on a throwaway Postgres and a pretend Discord.
+
 ## My Pact gamertag requests
 
 Signed-in players without a verified gamertag submit a request directly from My Pact. The private request uses the Discord provider ID from Supabase Auth, never a nickname. Requests do not grant identity until a league admin approves.

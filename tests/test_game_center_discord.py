@@ -28,7 +28,7 @@ class Message:
     async def edit(self, **kw):
         if self.channel.down:
             raise discord.HTTPException(SimpleNamespace(status=500, reason="down"), "down")
-        self.embed, self.view = kw.get("embed", self.embed), kw["view"]
+        self.embed, self.view = kw.get("embed", self.embed), kw.get("view", self.view)
         self.edits += 1
 
     async def delete(self):
