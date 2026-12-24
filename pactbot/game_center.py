@@ -649,6 +649,11 @@ class GameCenter:
             await self._close_ready(db, "Game Center was turned off.", "NOT EXISTS (SELECT 1 FROM pact_private.game_center_settings s WHERE s.enabled AND s.season=game_center_ready.season)", ())
             await self._event(db, season, "settings", admin, games_per_pair=games_per_pair, enabled=enabled)
 
+    async def board(self) -> dict:
+        """The same public board the site shows: no passwords, no Discord ids, no tests."""
+        async with self._db("read") as db:
+            return (await self._one(db, "SELECT public.game_center_board() AS board"))["board"]
+
     async def teams(self) -> list[str]:
         """Team names in the newest season, for picking from a list."""
         async with self._db("read") as db:

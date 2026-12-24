@@ -11,7 +11,7 @@ from pactbot.data import League
 from pactbot.editorial_facts import article_problems, prompt_for
 from tests.test_approvals import make
 
-CFG = llm.AIConfig("xai", "test-key", "grok-test", "https://ai.test/v1/messages", "Grok")
+CFG = llm.AIConfig("anthropic", "test-key", "claude-test", llm.ANTHROPIC_URL, "Claude")
 AVERAGES = {"gp": 14, "reb": 3, "ast": 2}
 
 
@@ -101,7 +101,7 @@ GOOD = {"headline": "Star would not let Champ lose", "dek": "Demo had the better
 def replies(monkeypatch, *drafts):
     asked, left = [], list(drafts)
 
-    async def complete(http, cfg, system, user, max_tokens=1800, effort=None):
+    async def complete(http, cfg, system, user, max_tokens=16000, effort="medium", job=""):
         asked.append((user, effort))
         return json.dumps(left.pop(0) if len(left) > 1 else left[0])
     monkeypatch.setattr(llm, "complete_text", complete)
@@ -146,7 +146,7 @@ def desk(monkeypatch):
     monkeypatch.setattr(editorial, "EditorialStore", Store)
     monkeypatch.setattr(editorial, "_EVENT_LOCK", asyncio.Lock())
     monkeypatch.setattr(editorial, "_GENERATION_LOCK", asyncio.Lock())
-    for k, v in {"EDITORIAL_AUTO_GENERATE": "1", "AI_PROVIDER": "xai", "XAI_API_KEY": "test-key"}.items():
+    for k, v in {"EDITORIAL_AUTO_GENERATE": "1", "ANTHROPIC_API_KEY": "test-key"}.items():
         monkeypatch.setenv(k, v)
     return Store.rows
 
@@ -185,6 +185,6 @@ def test_when_the_ai_fails_no_stock_column_is_saved(league, desk, monkeypatch):
     monkeypatch.setattr(llm, "complete_text", down)
     change = {"kind": "add_game"}, ApplyResult("ok", committed=True, game=box(12, 55, 52))
     approve(league, *change)
-    monkeypatch.delenv("XAI_API_KEY")
+    monkeypatch.delenv("ANTHROPIC_API_KEY")
     approve(league, *change)
     assert desk == []

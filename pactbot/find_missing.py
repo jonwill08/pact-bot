@@ -11,7 +11,7 @@ Steps:
      the search history cache, back FIND_MISSING_DAYS days (default 180), at most FIND_MISSING_SCAN_CAP messages
      (default 20000).
   3. Keep only messages that could matter (move/contract/rule keywords, the gap names, gamertags), and send those to
-     Grok in batches to pull out structured findings.
+     Claude in batches to pull out structured findings.
   4. Check every finding: it must cite a message that was actually sent, and any gamertag must be one the league knows.
      Build the sources (channel, ET date, author, jump link) from the real messages, never from the model's text.
 """
@@ -363,7 +363,7 @@ def parse_json(text: str) -> dict | None:
 
 class Extractor:
     def __init__(self, cfg: llm.AIConfig | None = None, http: httpx.AsyncClient | None = None):
-        self.cfg = cfg or llm.load_config()
+        self.cfg = cfg or llm.claude_config()
         self.http = http
         self.calls = 0
         self.in_tokens = 0
@@ -374,20 +374,21 @@ class Extractor:
         content: list[dict] = [{"type": "text", "text": prompt}]
         for a in images:
             content.append({"type": "image", "source": {"type": "url", "url": a.url}})
-        body = {"model": self.cfg.model, "max_tokens": 6000, "system": SYSTEM,
+        body = {"model": self.cfg.model, "max_tokens": 12000, "system": SYSTEM, "output_config": {"effort": "medium"},
                 "messages": [{"role": "user", "content": content}]}
         own = self.http is None
         http = self.http or httpx.AsyncClient(timeout=300)
         try:
             self.calls += 1
-            r = await llm.post_with_retry(http, self.cfg, body)
-            if r.status_code == 400 and images:
+            r = await llm.post_with_retry(http, self.cfg, body, "find-missing")
+            if llm.bad_request(r) and images:
                 log.warning("find-missing: %s rejected a batch with images, retrying without them", self.cfg.name)
                 body["messages"][0]["content"] = content[:1]
                 self.calls += 1
-                r = await llm.post_with_retry(http, self.cfg, body)
+                r = await llm.post_with_retry(http, self.cfg, body, "find-missing")
             if r.status_code != 200:
-                self.errors.append(f"{self.cfg.name} API {r.status_code}")
+                self.errors.append("the Anthropic account hit its spend limit or ran out of credit" if llm.out_of_money(r)
+                                   else f"{self.cfg.name} API {r.status_code}")
                 log.error("find-missing: %s API %s: %s", self.cfg.name, r.status_code, r.text[:500])
                 return None
             data = r.json()
@@ -797,6 +798,9 @@ def setup(tree, league, guild, asker) -> None:
             return
         if running():
             await inter.response.send_message("A /find-missing sweep is already running. Wait for it to finish.", ephemeral=True)
+            return
+        if not llm.claude_config().enabled:
+            await inter.response.send_message("The AI that reads the messages is off right now, so there's nothing to run.", ephemeral=True)
             return
         if inter.guild is None:
             await inter.response.send_message("Run this in the league server.", ephemeral=True)

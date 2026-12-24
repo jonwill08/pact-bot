@@ -109,10 +109,9 @@ def test_import_twice_does_not_replay_historical_moves():
             assert conn.execute(
                 "SELECT status FROM pact_private.seasons WHERE season = 's4'"
             ).fetchone() == ("offseason",)
-            years = conn.execute(
-                "SELECT years_left FROM pact_private.contracts WHERE season = 's4' AND unresolved_flags @> ARRAY['pending_resign']"
-            ).fetchone()
-            assert years == (1,)
+            assert conn.execute(
+                "SELECT count(*) FROM pact_private.contracts WHERE unresolved_flags @> ARRAY['pending_resign']"
+            ).fetchone() == (0,)
             unverified = conn.execute(
                 "SELECT count(*) FROM pact_private.contracts WHERE season = 's4' AND unresolved_flags @> ARRAY['unverified_identity']"
             ).fetchone()[0]
@@ -156,7 +155,7 @@ def test_source_view_lists_eight_teams_and_options():
     assert view["free_agents"]
 
 
-def test_returning_deal_text_stays_pending(tmp_path):
+def test_returning_deal_text_raises_no_resign_question(tmp_path):
     from pactbot.league_import import build_facts
 
     source = tmp_path / "source"
@@ -176,7 +175,7 @@ def test_returning_deal_text_stays_pending(tmp_path):
         for contract in team["contracts"]
         if contract["gamertag"] == "Returner"
     )
-    assert "pending_resign" in row["unresolved"]
+    assert "pending_resign" not in row["unresolved"]
 
 
 def test_pin_rejects_staged_and_unstaged_source_changes(tmp_path):

@@ -11,7 +11,6 @@ import asyncio
 import json
 import logging
 import re
-from dataclasses import replace
 from datetime import timedelta
 
 import discord
@@ -203,15 +202,15 @@ def parse_picks(text: str, questions: list[str], topic: str, count: int, kept: l
     return picks, [f"{q} ({str(why.get(str(i)) or 'not as good as the others')[:120]})" for i, q in enumerate(questions, 1) if q not in picks]
 
 
-async def _ask_ai(http, cfg: llm.AIConfig, model: str, prompt: tuple[str, str]) -> str:
-    return await asyncio.wait_for(llm.complete_text(http, replace(cfg, model=model), *prompt, effort="low"), QUESTION_TIMEOUT)
+async def _ask_ai(http, cfg: llm.AIConfig, prompt: tuple[str, str]) -> str:
+    return await asyncio.wait_for(llm.complete_text(http, cfg, *prompt, effort="low", job="press questions"), QUESTION_TIMEOUT)
 
 
 async def write_questions(cfg: llm.AIConfig, desk: str, facts: dict, told: list[dict], count: int, topic: str = "", avoid: list[str] = ()) -> tuple[list[str], bool]:
     """(questions, whether the editor chose them). Empty when nothing usable came back.
 
-    The main model writes spares, code drops the untrue ones, and the main model reads the rest again as the editor. If the editor
-    turns down too many there's one more round. The quick chat model only writes when the main one gives nothing.
+    The model writes spares, code drops the untrue ones, and the model reads the rest again as the editor. If the editor
+    turns down too many there's one more round.
     avoid: questions an admin already turned down."""
     checks = {**facts, "stories": told}
     kept: list[str] = []
@@ -222,19 +221,16 @@ async def write_questions(cfg: llm.AIConfig, desk: str, facts: dict, told: list[
         for _ in range(2):
             need = count - len(kept)
             found: list[str] = []
-            for model in dict.fromkeys(m for m in (cfg.model, cfg.chat_model) if m):
-                try:
-                    raw = await _ask_ai(http, cfg, model, question_prompt(desk, facts, told, need + SPARE, topic, kept, cut))
-                    found = parse_questions(raw, checks, topic, need + SPARE, [*kept, *avoid], cut)
-                except Exception:
-                    log.exception("media questions failed (%s)", model)
-                if found:
-                    break
+            try:
+                raw = await _ask_ai(http, cfg, question_prompt(desk, facts, told, need + SPARE, topic, kept, cut))
+                found = parse_questions(raw, checks, topic, need + SPARE, [*kept, *avoid], cut)
+            except Exception:
+                log.exception("media questions failed")
             if not found:
                 break
             picked = None
             try:
-                picked = parse_picks(await _ask_ai(http, cfg, cfg.model, editor_prompt(desk, facts, told, found, need, topic, kept)), found, topic, need, kept)
+                picked = parse_picks(await _ask_ai(http, cfg, editor_prompt(desk, facts, told, found, need, topic, kept)), found, topic, need, kept)
             except Exception:
                 log.exception("the editor pass on media questions failed")
             if picked is None:

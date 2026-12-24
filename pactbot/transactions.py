@@ -3,7 +3,7 @@ ones to pact-stats league_moves.json through the GitHub API (no database).
 
 Flow for a new post in #transactions:
   1. cheap prefilter (keywords or a screenshot), so chatter never costs a model call
-  2. Grok reads the text (+ up to 4 screenshots) and returns structured moves as JSON
+  2. Claude reads the text (+ up to 4 screenshots) and returns structured moves as JSON
   3. names are matched to gamertags (league data, links.json in private state, box scores); warnings are computed
   4. the bot replies with a short proposal; an admin reacts ✅ to save or ❌ to discard,
      or replies to the proposal with a fix and the bot re-proposes (same message, same reactions)
@@ -16,8 +16,8 @@ Optional env:
   TRANSACTIONS_CHANNEL_ID   channel id to watch (default: any text channel whose name contains "transactions")
   TRANSACTIONS_WATCH        "0" turns the live watcher off (tools and backfill still work). Default on.
   TRANSACTIONS_THREADS      "1" posts each proposal in a thread on the post instead of a reply. Default off.
-  TRANSACTIONS_MODEL        model for parsing (default: the bot's model, XAI_MODEL / grok-4.7)
-  TX_PRICE_IN_PER_M, TX_PRICE_OUT_PER_M   USD per million tokens for the cost log (defaults 3 and 15; estimates only)
+  TRANSACTIONS_MODEL        model for parsing (default: the bot's Claude model)
+  TX_PRICE_IN_PER_M, TX_PRICE_OUT_PER_M   USD per million tokens for the cost log (defaults 2 and 10; estimates only)
   TX_BACKFILL_CAP           proposals per /backfill-transactions run (default 10)
   TX_BACKFILL_PARSE_CAP     model calls per backfill run (default 40)
 """
@@ -33,6 +33,7 @@ import os
 import re
 import time
 import uuid
+from dataclasses import replace
 
 import discord
 import httpx
@@ -78,7 +79,7 @@ def env_float(name: str, default: float) -> float:
 
 
 def estimate_cost(tokens_in: int, tokens_out: int) -> float:
-    return tokens_in / 1e6 * env_float("TX_PRICE_IN_PER_M", 3.0) + tokens_out / 1e6 * env_float("TX_PRICE_OUT_PER_M", 15.0)
+    return tokens_in / 1e6 * env_float("TX_PRICE_IN_PER_M", 2.0) + tokens_out / 1e6 * env_float("TX_PRICE_OUT_PER_M", 10.0)
 
 
 def is_tx_channel(ch) -> bool:
@@ -179,10 +180,10 @@ def build_prompt(post: str, author: str, when: str, brief: str, prev: list | Non
 
 class MoveParser:
     def __init__(self, cfg: llm.AIConfig | None = None, http: httpx.AsyncClient | None = None):
-        self.cfg = cfg or llm.load_config()
+        self.cfg = cfg or llm.claude_config()
         model = (os.environ.get("TRANSACTIONS_MODEL") or "").strip()
         if model:
-            self.cfg = llm.AIConfig(self.cfg.provider, self.cfg.key, model, self.cfg.url, self.cfg.name)
+            self.cfg = replace(self.cfg, model=model)
         self.http = http
         self.calls = self.tokens_in = self.tokens_out = 0
 
@@ -193,19 +194,21 @@ class MoveParser:
     async def parse(self, prompt: str, image_urls: list[str] | None = None) -> list[dict] | None:
         """The moves in the post ([] for none), or None if the model call failed."""
         from .find_missing import parse_json
+        if not self.cfg.enabled:
+            return None
         content: list[dict] = [{"type": "text", "text": prompt}]
         content += [{"type": "image", "source": {"type": "url", "url": u}} for u in (image_urls or [])[:MAX_IMAGES]]
-        body = {"model": self.cfg.model, "max_tokens": 4000, "system": SYSTEM, "messages": [{"role": "user", "content": content}]}
+        body = {"model": self.cfg.model, "max_tokens": 8000, "system": SYSTEM, "output_config": {"effort": "medium"}, "messages": [{"role": "user", "content": content}]}
         own = self.http is None
-        http = self.http or httpx.AsyncClient(timeout=180)
+        http = self.http or httpx.AsyncClient(timeout=self.cfg.timeout)
         try:
             self.calls += 1
-            r = await llm.post_with_retry(http, self.cfg, body)
-            if r.status_code == 400 and image_urls:
+            r = await llm.post_with_retry(http, self.cfg, body, "transactions")
+            if llm.bad_request(r) and image_urls:
                 if await llm.inline_images(http, body["messages"]):
-                    r = await llm.post_with_retry(http, self.cfg, body)
-                if r.status_code == 400 and llm.swap_images_for_note(body["messages"]):
-                    r = await llm.post_with_retry(http, self.cfg, body)
+                    r = await llm.post_with_retry(http, self.cfg, body, "transactions")
+                if llm.bad_request(r) and llm.swap_images_for_note(body["messages"]):
+                    r = await llm.post_with_retry(http, self.cfg, body, "transactions")
             if r.status_code != 200:
                 log.error("transactions: %s API %s: %s", self.cfg.name, r.status_code, r.text[:500])
                 return None
@@ -631,7 +634,8 @@ class Watcher:
         if not database_moves_enabled() and not self.agent.gh_token:
             return 0
         got = await self.read_post(msg)
-        self.seen.add(msg.id)
+        if got is not None:
+            self.seen.add(msg.id)  # a post the AI couldn't read stays unread, so /backfill-transactions picks it up
         if not got or not got[0]:
             return 0
         moves, warns, text, author = got
@@ -804,6 +808,9 @@ def setup(tree, guild, watcher: Watcher) -> None:
         from .league_moves_db import database_moves_enabled
         if inter.guild is None or (not database_moves_enabled() and not watcher.agent.gh_token):
             await inter.response.send_message("Run this in the league server (and GITHUB_TOKEN must be set).", ephemeral=True)
+            return
+        if not watcher.agent.ai.enabled:
+            await inter.response.send_message("The AI that reads the posts is off right now, so there's nothing to run.", ephemeral=True)
             return
         ch = find_tx_channel(inter.guild)
         if ch is None:

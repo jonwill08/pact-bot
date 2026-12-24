@@ -1,4 +1,4 @@
-"""#transactions watcher and move tools: parsing (mocked Grok), applying moves to league_moves.json, duplicates,
+"""#transactions watcher and move tools: parsing (mocked Claude), applying moves to league_moves.json, duplicates,
 warnings, the ✅ / ❌ approval path and the double-apply guard, corrections and backfill."""
 import asyncio
 import base64
@@ -285,7 +285,7 @@ class Client:
         return self.chan
 
 
-def grok_transport(replies: list, seen: list):
+def claude_transport(replies: list, seen: list):
     def handler(request: httpx.Request):
         body = json.loads(request.content)
         seen.append(body)
@@ -331,8 +331,8 @@ def make(data=None, missing=False):
 
 def watcher(ag, replies, seen):
     w = T.Watcher(ag, lambda u: getattr(u, "name", "") in ("cutcarter", "omgimsobricked"))
-    w.parser = T.MoveParser(llm.AIConfig("xai", "k", "grok-4.7", llm.XAI_URL, "Grok"),
-                            http=httpx.AsyncClient(transport=grok_transport(replies, seen)))
+    w.parser = T.MoveParser(llm.AIConfig("anthropic", "k", "claude-test", llm.ANTHROPIC_URL, "Claude"),
+                            http=httpx.AsyncClient(transport=claude_transport(replies, seen)))
     return w
 
 
@@ -344,7 +344,7 @@ SIGN_REPLY = json.dumps({"moves": [{"kind": "sign", "team": "Team Mace", "player
                                     "note": "Mace signs GGucci187 to a reserve deal."}]})
 
 
-# ---------------------------------------------------------------- watcher + mocked Grok
+# ---------------------------------------------------------------- watcher + mocked Claude
 
 def test_post_in_transactions_is_parsed_and_proposed():
     ag, chan = make()
@@ -548,7 +548,7 @@ def test_parse_since():
 
 
 def test_cost_estimate():
-    assert abs(T.estimate_cost(1_000_000, 100_000) - 4.5) < 1e-9
+    assert abs(T.estimate_cost(1_000_000, 100_000) - 3.0) < 1e-9
 
 
 def test_roster_limit_is_7_not_counting_the_captain():

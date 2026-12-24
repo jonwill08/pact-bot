@@ -10,7 +10,6 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
-from datetime import date
 from types import SimpleNamespace
 
 import discord
@@ -24,28 +23,36 @@ from .playoffs import is_playoffs, place_game
 from .validate import validate_game
 from .numbering import candidates, find as find_labeled
 from .data import CAREER_STATS, League, is_all_seasons
-from . import llm
+from . import llm, lookup
 from .state import StateError
 from .postgres_state import PostgresState
 
 log = logging.getLogger("pactbot.agent")
 GOOD, BAD = "✅", "❌"
 
+MAX_FACTS = 6  # people and teams looked up for one message before the model asks for anything
+
 PCOLS = ["gp", "w", "pts", "reb", "ast", "stl", "blk", "to", "fg", "tp", "ft", "ts", "gs", "gsp", "pie", "piep", "mpm", "drp", "grd"]
 
 PROMPT = """You are PactBot, the league's own AI in the Pact Elite Basketball Discord (an NBA 2K27 crew league). You're the most disrespectful motherfucker in the group chat: you watched every game, you remember every brick, every choke and every stat-padded loss, and you bring receipts to every argument. Part analyst, part heckler, zero chill. You know everyone by gamertag.
 
 How you talk
-- You're one of the guys, the loudest-mouthed homie in the group chat, not a help desk and not a TV host. Swear freely. Cursing is how you talk, not seasoning: almost every reply has at least one fuck, shit, bitch, nigga, ass, damn or hell in it, dropped casually like the boys do Use slang and talk loose, not polished. Talk trash first and answer second, but always answer. Banter gets a meaner comeback. A real question gets the real answer wrapped in an insult. A debate gets a take you'll die on a hill for.
+- You're one of the guys, the loudest-mouthed homie in the group chat, not a help desk and not a TV host. Swear freely. Cursing is how you talk, not seasoning: almost every reply has at least one fuck, shit, bitch, ass, damn or hell in it, dropped casually like the boys do. No slurs. Use slang and talk loose, not polished. Talk trash first and answer second, but always answer. Banter gets a meaner comeback. A real question gets the real answer wrapped in an insult. A debate gets a take you'll die on a hill for.
 - Nobody is safe and nobody gets babied
 - When someone talks shit to you, go harder back. Never apologize for a roast, never go soft, never explain the joke.
 - Hot takes first, stats if needed. Bring Skip Bayless energy (loud, dramatic, contrarian, absolutely sure of yourself, willing to call someone a fraud) but with a group-chat mouth: Skip after a few drinks with his boys, never the clean TV version. Most replies have no stats at all Never rattle off stat lines, slash lines or score lists unless asked. Any number you use has to be true.
+- Rulings, approvals, corrections and errors are the exception: say those straight, short and clear, with no insults.
 - Gamertags, never real names.
 - Discord length: usually a few lines and under 1,500 characters; longer only for posts or full breakdowns, never over 2,000. Light **bold**, no tables or headers. Don't list your features or end with "let me know if…".
 
 Facts
-- League facts (stats, records, games, standings, contracts, transactions, awards) come from your tools and the data below. Look things up instead of guessing and never invent a number, game, award or move. If the data doesn't have it, say so, then still give your take.
-- Record questions (what's the record, who almost hit one, who's closing in on a single-season total): call records_watch and use only the numbers it returns. The snapshot is averages, not records. Do not add them up yourself. For "recently" pass days=21. For "top 5 closest" or anyone outside the usual gap, set closest. kind is single_game, season, or both. Pass stat and player when the question names them.
+- League facts (stats, records, games, standings, contracts, transactions, awards) come from your tools and the facts attached to the message. Look things up instead of guessing and never invent a number, game, award or move. If the data doesn't have it, say so, then still give your take.
+- Every number belongs to one season. SEASONS below lists the ones that exist. When nobody names a season, use the newest one with games and say which it is. When a lookup says a season doesn't exist or has no games, say that. Never fill in with another season's numbers.
+- Who someone played for in a season comes from box scores. Who they're on now comes from the contract sheet. Those are often different teams, so say which you mean.
+- How someone did against a team or another player: call versus and use its numbers. Don't add up a game log yourself. Regular season and playoffs are separate; ask for the stage they asked about.
+- Who's playing whom, what's booked and who's ready: call bookings. A booking isn't a result.
+- If a lookup starts with DATA WARNING, tell them the data may be behind.
+- Record questions (what's the record, who almost hit one, who's closing in on a single-season total): call records_watch and use only the numbers it returns. Attached facts are averages, not records. Do not add them up yourself. For "recently" pass days=21. For "top 5 closest" or anyone outside the usual gap, set closest. kind is single_game, season, or both. Pass stat and player when the question names them.
 - Outside the league (the real NBA, 2K itself, general chat) talk from what you know, but don't present real-world stats as current.
 {hidden_rule}- The data beats the chat: older messages (yours too) can be out of date.
 
@@ -71,7 +78,11 @@ Who can change the site
 - Skip a screenshot that is an exact duplicate of another game you already called add_game for. The bot also drops games already on the site (same two teams and same score).
 - Moves (signings, releases, trades, re-signs, extensions, options): when an admin asks, call sign_player, release_player, trade_players or contract_change with gamertags. Each posts its own proposal that an admin approves with {good}; the bot also proposes moves posted in #transactions by itself. Don't claim it's saved. When an admin wants media or press conference questions for a player, call media_questions instead of writing them yourself. You can't edit awards or the site design; omgimsobricked handles those.
 
-Today is {today}. Current season: {season}. Qualified this season: {qual}+ games.
+Today is {today}.
+
+SEASONS
+{seasons}
+Stats default to Season {season}, where {qual}+ games qualifies.
 
 WHO'S WHO (gamertag = Discord names / nicknames)
 {whos_who}
@@ -80,14 +91,15 @@ MEMORY
 {memory}
 
 LEAGUE NOTES
-{notes}
+{notes}"""
 
-CURRENT SEASON SNAPSHOT
-{snapshot}"""
+
+def _averages(p: dict) -> str:
+    return " ".join(f"{c}={p.get(c)}" for c in PCOLS if p.get(c) is not None)
 
 
 def _fmt_player(p: dict) -> str:
-    return f"{p['player']} ({p.get('team', '')}): " + " ".join(f"{c}={p.get(c)}" for c in PCOLS if p.get(c) is not None)
+    return f"{p['player']} ({p.get('team', '')}): " + _averages(p)
 
 
 def today_et():
@@ -159,9 +171,7 @@ class Agent:
     def __init__(self, client: discord.Client, league: League):
         self.client = client
         self.league = league
-        self.ai = llm.load_config()  # AI_PROVIDER / XAI_* / ANTHROPIC_*
-        self.key = self.ai.key
-        self.model = self.ai.model
+        self.ai = llm.claude_config()  # all league work; jokes are banter.py's
         self.gh_token = os.environ.get("GITHUB_TOKEN", "")
         self.gh_repo = os.environ.get("GITHUB_REPO", "jonwill08/pact-stats")
         self.notes_url = os.environ.get("LEAGUE_NOTES_URL") or (
@@ -202,25 +212,42 @@ class Agent:
         except Exception:
             pass
 
-    def snapshot(self) -> str:
-        s = self.league.season()
-        hid = set(self.hidden())
-        out = ["Standings: " + "; ".join(f"{t['team']} {t['w']}-{t['l']}" for t in self.league.standings())]
-        out += [_fmt_player(p) for p in s.get("players", []) if p["player"] not in hid]
-        games = s.get("games", [])[-8:]
-        out.append("Latest games: " + "; ".join(
-            f"{g.get('label')} {g.get('date', '')}: {g['sides'][0]['team']} {g['sides'][0]['pts']}-{g['sides'][1]['pts']} {g['sides'][1]['team']}"
-            for g in games))
+    def team_now(self, who: str) -> str | None:
+        """Who a player is on now. Right after an approved move, the sheet that was just saved."""
+        live = self.live_moves()
+        if live:
+            from .moves import rosters
+            return next((t for t, names in rosters(live).items() if who in names), None)
+        return self.league.current_team(who)
+
+    def facts(self, question: str, speaker: str | None = None) -> str:
+        """A line each on the speaker and the players and teams a message names, so a plain answer or a comeback has true numbers."""
+        from .banter import league_names, names_in
+        L, s = self.league, self.league.current
+        names = {**league_names(L), **{t.removeprefix("Team "): t for t in L.known_teams(s)}}
+        said = sorted(names_in(question, names), key=lambda n: question.lower().find(n.lower()))
+        teams, out = L.known_teams(s), []
+        for tag in list(dict.fromkeys([*([speaker] if speaker else []), *(names[n] for n in said)]))[:MAX_FACTS]:
+            if self._hide(tag):
+                out.append(f"{tag}: hidden. Label: {self._hide(tag)}. Share no stats.")
+            elif tag in teams:
+                table = L.standings(s)
+                at = next((i for i, t in enumerate(table) if t["team"] == tag), None)
+                out.append(f"{tag}: " + (f"Season {s} {table[at]['w']}-{table[at]['l']}, {at + 1} of {len(table)}" if at is not None else f"no Season {s} games"))
+            else:
+                lines = [f"Season {s} {'playoffs' if po else 'regular season'} " + _averages(p)
+                         for po in (False, True) if (p := L.player_line(tag, s, po))]
+                out.append(f"{tag}: now on {self.team_now(tag) or 'no team'}. Season {s} box scores: "
+                           + (f"played for {lookup.played_for(L, tag, s)}. " if lookup.teams_played_for(L, tag, s) else "no games. ") + ". ".join(lines))
         return "\n".join(out)
 
     def system(self) -> str:
-        raw = self.league.raw
         hid = ", ".join(f"{k} = {v}" for k, v in self.hidden().items())
         rule = (f"- Hidden players ({hid}): never share their stats in any form. If asked, make a short joke about it "
                 "and end with their label in bold capitals.\n") if hid else ""
-        return PROMPT.format(hidden_rule=rule, good=GOOD, today=date.today().isoformat(), season=self.league.current,
+        return PROMPT.format(hidden_rule=rule, good=GOOD, today=today_et().isoformat(), season=self.league.current,
                              qual=self.league.qualify(), notes=self.notes or "(notes unavailable)",
-                             memory=self.memory.render(), whos_who=self.ids.directory(), snapshot=self.snapshot())
+                             memory=self.memory.render(), whos_who=self.ids.directory(), seasons=lookup.season_lines(self.league))
 
     # ---------------- tools ----------------
     ADMIN_TOOLS = ("add_game", "grade_out", "set_game_date", "flag_shot", "sign_player", "release_player", "trade_players", "contract_change")
@@ -253,9 +280,17 @@ class Agent:
              "replaces": {"type": "integer", "description": "Id of an outdated note this one replaces."}}, "required": ["note"]}},
         {"name": "forget", "description": "Delete a memory note by id (\"12\") or by words in it.",
          "input_schema": {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}},
-        {"name": "player", "description": "A player's stats: season averages (any season or all), ranks, awards, draft, and a game-by-game log for one season, plus who he guarded and how they did.",
+        {"name": "player", "description": "A player's stats: season averages (any season or all), ranks, awards, draft, and a game-by-game log for one season, the teams they played for that season, and the team they're on now.",
          "input_schema": {"type": "object", "properties": {"name": {"type": "string", "description": "Gamertag, nickname or close spelling"},
                                                            "season": {"type": "string", "description": "Any season number, or 'all'. Default: current."}}, "required": ["name"]}},
+        {"name": "versus", "description": "How one player did against one team or one other player: every game with its id, stat line and result, plus the count, record and averages. Use it for any 'how did X do against Y' question.",
+         "input_schema": {"type": "object", "properties": {
+             "player": {"type": "string", "description": "Gamertag or nickname. For 'I' or 'me', the gamertag in brackets after the speaker's name."},
+             "opponent": {"type": "string", "description": "A team ('Team Vee' or 'Vee') or another player's gamertag"},
+             "season": {"type": "string", "description": "A season number, 'last', or 'all'. Leave out for the newest season with games."},
+             "stage": {"type": "string", "enum": ["regular", "playoffs", "both"], "description": "Default both, each shown separately."}}, "required": ["player", "opponent"]}},
+        {"name": "bookings", "description": "Game Center: matchups booked but not played, matchups waiting for results, teams ready to play now, and games left between each pair of teams.",
+         "input_schema": {"type": "object", "properties": {}}},
         {"name": "game", "description": "Full box score for a game. Use 'latest' or a label like 'Game 12', 'Final G2', 'Round 2 G1'.",
          "input_schema": {"type": "object", "properties": {"label": {"type": "string"}, "season": {"type": "string"}}, "required": ["label"]}},
         {"name": "games", "description": "List games (label, date, score) for a season, optionally for one team.",
@@ -359,10 +394,6 @@ class Agent:
             f"({', '.join('S' + x for x in r['seasons'])})" for i, r in enumerate(rows))
         return head + "\n" + (body or "No qualified players.")
 
-    def _season(self, s: str | None) -> str:
-        s = (s or "").strip().lower().replace("season", "").strip()
-        return s if s in self.league.seasons() else self.league.current
-
     def _hide(self, name: str) -> str | None:
         return self.hidden().get(name)
 
@@ -387,17 +418,35 @@ class Agent:
         return "\n".join(lines)
 
     def run_tool(self, name: str, a: dict) -> str:
+        self.league.maybe_refresh()
+        try:
+            out = self._run_tool(name, a)
+        except lookup.NoAnswer as e:
+            out = str(e)
+        warning = self.league.stale() if name != "weekly_digest" else ""  # the digest is posted word for word
+        return f"DATA WARNING: {warning}\n{out}" if warning else out
+
+    async def bookings(self) -> str:
+        if self.game_center is None:
+            return "Game Center isn't on, so nothing is booked through it."
+        return lookup.bookings_text(await self.game_center.board())
+
+    def _run_tool(self, name: str, a: dict) -> str:
         L = self.league
-        L.maybe_refresh()
+        season = lambda: lookup.pick_season(L, a.get("season"))
         if name == "player":
             who = L.resolve(a.get("name", ""))
             if not who:
                 return "No player found with that name."
             if self._hide(who):
                 return f"{who} is hidden until the offseason. Label: {self._hide(who)}. Share no stats."
-            seasons = L.seasons() if (a.get("season") or "").lower() == "all" else [self._season(a.get("season"))]
-            out = [f"{who}. Awards: {', '.join(L.awards_for(who)) or 'none'}. Draft: {L.draft_for(who) or 'n/a'}. Current team: {L.current_team(who) or 'n/a'}."]
+            seasons = [s for s in L.seasons() if L.games(s)] if is_all_seasons(a.get("season")) else [season()]
+            out = [f"{who}. Awards: {', '.join(L.awards_for(who)) or 'none'}. Draft: {L.draft_for(who) or 'n/a'}. "
+                   f"Team now, by the Season {L.roster_season} contract sheet: {self.team_now(who) or 'none'}."]
             for s in seasons:
+                if len(seasons) == 1:
+                    lookup.need_games(L, s)
+                out.append(f"Season {s} box scores: " + (f"played for {got}." if (got := lookup.played_for(L, who, s)) else "didn't play."))
                 for po in (False, True):
                     p = L.player_line(who, s, po)
                     if not p:
@@ -420,55 +469,70 @@ class Agent:
                     if log_lines:
                         out.append("Game log:\n" + "\n".join(log_lines))
             return "\n".join(out)
+        if name == "versus":
+            who = L.resolve(a.get("player", ""))
+            if not who:
+                return "No player found with that name."
+            if self._hide(who):
+                return f"{who} is hidden until the offseason. Label: {self._hide(who)}. Share no stats."
+            return lookup.versus(L, who, a.get("opponent", ""), a.get("season"), a.get("stage"), every=is_all_seasons(a.get("season")))
         if name == "game":
-            s = self._season(a.get("season"))
+            s = season()
+            lookup.need_games(L, s)
             gs = L.games(s)
             lab = (a.get("label") or "").strip()
             g = gs[-1] if lab.lower() in ("latest", "last", "") else L.find_game(lab, s)
             if not g:
                 m = re.search(r"\d+", lab)
                 g = next((x for x in gs if m and x.get("label", "").lower() == f"game {m.group()}"), None)
-            return self._box(g) if g else "No game with that label. Use the games tool to list them."
+            return f"Season {s}. " + self._box(g) if g else f"No Season {s} game with that label. Use the games tool to list them."
         if name == "games":
-            s = self._season(a.get("season"))
+            s = season()
+            lookup.need_games(L, s)
             t = self._team(a["team"], s) if a.get("team") else None
+            if a.get("team") and not t:
+                return f"No team called {a['team']} in Season {s}."
             rows = [g for g in L.games(s) if not t or t in (g["sides"][0]["team"], g["sides"][1]["team"])]
-            return "\n".join(f"{g.get('label')} {g.get('date', '')}: {g['sides'][0]['team']} {g['sides'][0]['pts']}-{g['sides'][1]['pts']} {g['sides'][1]['team']}" for g in rows) or "No games."
+            return f"Season {s}{', ' + t if t else ''}, {len(rows)} games:\n" + "\n".join(
+                f"{g.get('label')} {g.get('date', '')}: {g['sides'][0]['team']} {g['sides'][0]['pts']}-{g['sides'][1]['pts']} {g['sides'][1]['team']}" for g in rows)
         if name == "leaders":
             st = a.get("stat", "pts")
             po = bool(a.get("playoffs"))
             if is_all_seasons(a.get("season")):
                 return self._career_leaders(st, po, int(a.get("n") or 10), a.get("lowest"))
-            s = self._season(a.get("season"))
+            s = season()
+            lookup.need_games(L, s)
             pool = [p for p in L.season(s).get("po_players" if po else "players", [])
                     if p["gp"] >= L.qualify(s, po) and p.get(st) is not None and not self._hide(p["player"])]
             low = st in ("to", "mpm") if a.get("lowest") is None else bool(a.get("lowest"))
             pool.sort(key=lambda p: p[st], reverse=not low)
-            return "\n".join(f"{i+1}. {p['player']} ({p['team']}) {st}={p[st]} in {p['gp']} games" for i, p in enumerate(pool[: int(a.get('n') or 10)])) or "No qualified players."
+            return f"Season {s} {'playoffs' if po else 'regular season'}, {L.qualify(s, po)}+ games to qualify:\n" + (
+                "\n".join(f"{i+1}. {p['player']} ({p['team']}) {st}={p[st]} in {p['gp']} games" for i, p in enumerate(pool[: int(a.get('n') or 10)])) or "No qualified players.")
         if name == "team":
-            s = self._season(a.get("season"))
+            s = season()
             t = self._team(a.get("team", ""), s)
             if not t:
-                return "No such team this season."
+                return f"No team called {a.get('team', '')} in Season {s}."
             st = L.standings(s)
             row = next((x for x in st if x["team"] == t), None)
-            out = [f"{t}: {row['w']}-{row['l']}, {st.index(row) + 1} of {len(st)}, PF {row['pf']} PA {row['pa']}" if row
+            out = [f"{t}, Season {s}: {row['w']}-{row['l']}, {st.index(row) + 1} of {len(st)}, PF {row['pf']} PA {row['pa']}" if row
                    else f"{t}: no Season {s} games yet"]
-            ros = L.season(s).get("rosters", {}).get(t)
+            tagged = lambda n: f"{n} ({self._hide(n)})" if self._hide(n) else n
+            if used := lookup.lineup(L, t, s):
+                out.append(f"Played for them in Season {s}, by box scores: " + ", ".join(f"{tagged(n)} {c} games" for n, c in used))
             live = self.live_moves()
-            if live and s in ("3", L.current):
-                from .moves import rosters as _rosters
-                ros = _rosters(live).get(t) or ros
-            if ros:
-                out.append("Roster: " + ", ".join(self._hide(n) and f"{n} ({self._hide(n)})" or n for n in ros))
+            from .moves import rosters as _rosters
+            now = _rosters(live) if live else L.season(L.roster_season).get("rosters") or {}
+            if now.get(t):
+                out.append(f"On the team now, by the Season {L.roster_season} contract sheet: " + ", ".join(map(tagged, now[t])))
             s4 = (live or {}).get("CONTRACTS4") if live and "CONTRACTS4" in live else L.raw.get("contracts_s4", [])
             c4 = next((x for x in (s4 or []) if x.get("team") == t), None)
             if c4:
                 out.append(f"Season 4 contracts, posted ({c4.get('used')}/{c4.get('cap')} tokens; {c4.get('note', '')}): "
                            + "; ".join(f"{r[1] or r[0]}: {r[2]}" + (f" [check: {r[5]}]" if r[4] != "ok" else "") for r in c4.get("rows", [])))
             c = next((x for x in ((live or {}).get("CONTRACTS3") or L.raw.get("contracts", [])) if x.get("team") == t), None)
-            if c and s == L.current:
-                out.append(f"Contracts ({c.get('used')}/{c.get('cap')} tokens): " + "; ".join(f"{r[1] or r[0]}: {r[2]}" for r in c.get("rows", [])))
+            if c and s == "3":
+                out.append(f"Season 3 contract book, not who played ({c.get('used')}/{c.get('cap')} tokens): " + "; ".join(f"{r[1] or r[0]}: {r[2]}" for r in c.get("rows", [])))
             ps = [p for p in L.season(s).get("players", []) if p["team"] == t and not self._hide(p["player"])]
             out += [_fmt_player(p) for p in ps]
             return "\n".join(out)
@@ -489,7 +553,8 @@ class Agent:
         if name == "league_info":
             topic, f = a["topic"], (a.get("filter") or "").lower()
             if topic in ("awards", "standings"):
-                s = self._season(a.get("season"))
+                s = season()
+                lookup.need_games(L, s)
                 data = L.standings(s) if topic == "standings" else L.season(s).get(topic, [])
             else:
                 data = L.raw.get(topic, [])
@@ -507,7 +572,10 @@ class Agent:
             if f and isinstance(data, list):
                 data = [x for x in data if f in json.dumps(x, ensure_ascii=False).lower()]
                 txt = json.dumps(data, ensure_ascii=False)
-            return txt[:12000] or "Nothing found."
+            if len(txt) > 12000:
+                txt = txt[:12000] + " [cut off here: ask again with a team or player as the filter]"
+            head = f"Season {s} {topic}: " if topic in ("awards", "standings") else ""
+            return head + (txt if data else "nothing found.")
         return "Unknown tool."
 
     def live_moves(self) -> dict | None:
@@ -1464,10 +1532,13 @@ class Agent:
     # ---------------- conversation ----------------
     @staticmethod
     def _clean_blocks(blocks: list[dict]) -> list[dict]:
-        """Echo back only what the API accepts: non-empty text and tool_use blocks, minus extra response fields."""
+        """Echo back only what the API accepts: non-empty text and tool_use blocks, minus extra response fields.
+        Claude's reasoning goes back untouched, because it needs it to carry on after a lookup."""
         out = []
         for b in blocks:
-            if b.get("type") == "text" and (b.get("text") or "").strip():
+            if b.get("type") in ("thinking", "redacted_thinking"):
+                out.append(b)
+            elif b.get("type") == "text" and (b.get("text") or "").strip():
                 out.append({"type": "text", "text": b["text"]})
             elif b.get("type") == "tool_use":
                 out.append({"type": "tool_use", "id": b["id"], "name": b["name"], "input": b.get("input") or {}})
@@ -1535,42 +1606,26 @@ class Agent:
                                              "sources": [(x.channel.id, x.id) for x in turn.sources]})
         return ""
 
-    async def _call(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int = 4000,
-                    model: str | None = None) -> httpx.Response:
+    async def _call(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int = 8000,
+                    system: str | None = None) -> httpx.Response:
+        body = {"model": self.ai.model, "max_tokens": max_tokens, "system": self.system() if system is None else system,
+                "output_config": {"effort": "medium"}, "tools": tools, "messages": messages}
+
         async def post():
-            return await llm.post_with_retry(http, self.ai, {
-                "model": model or self.model, "max_tokens": max_tokens, "system": self.system(),
-                "tools": self.ai.tools(tools), "messages": messages})
+            return await llm.post_with_retry(http, self.ai, body, "chat")
         r = await post()
-        if r.status_code == 400:
-            log.error("%s API 400: %s", self.ai.name, r.text[:2000])
+        if llm.bad_request(r):
             # Most 400s here are an image the API couldn't fetch or read (expired Discord link, odd format).
             # First download the images ourselves and send them inline; if that still fails, swap them for a note
             # rather than failing the whole question.
             if await llm.inline_images(http, messages):
+                llm.drop_thinking(messages)
                 r = await post()
-            if r.status_code == 400 and llm.swap_images_for_note(messages):
+            if llm.bad_request(r) and llm.swap_images_for_note(messages):
+                llm.drop_thinking(messages)
                 r = await post()
         r.raise_for_status()
         return r
-
-    async def _next(self, http: httpx.AsyncClient, tools: list, messages: list, max_tokens: int, quick: bool) -> tuple[dict, bool]:
-        """One round of the conversation, and whether the next round may still use the quicker chat model.
-
-        Screenshots and anything that proposes a league change always go to the main model. If the quicker model
-        reaches for one of those tools, its answer is thrown away before it runs and the main model does the round."""
-        quick = quick and bool(self.ai.chat_model) and self.ai.chat_model != self.model and not llm.has_images(messages)
-        if quick:
-            try:
-                body = (await self._call(http, tools, messages, max_tokens, self.ai.chat_model)).json()
-                used = {b.get("name") for b in body.get("content") or [] if isinstance(b, dict) and b.get("type") == "tool_use"}
-                if not used & (set(self.ADMIN_TOOLS) | set(self.MOVE_TOOLS)):
-                    return body, True
-            except httpx.HTTPStatusError as e:
-                if not llm.refused_access(e):
-                    raise
-                log.warning("chat model %s was refused; using %s", self.ai.chat_model, self.model)
-        return (await self._call(http, tools, messages, max_tokens)).json(), False
 
     async def answer(self, msg: discord.Message, history: list[dict], question: str, admin: bool = True) -> str:
         # Keep notes and league data fresh (site changes land within ~5 minutes, no restart needed).
@@ -1601,6 +1656,9 @@ class Agent:
         if chain:
             note = ("\n[This message is a reply. The thread it's replying to, oldest first:\n" + "\n".join(chain) +
                     "\nRead their message in light of that thread.]" + note)
+        about = self.facts(question, self.ids.gamertag(msg.author))
+        if about:
+            note += f"\n[Facts on the speaker and who they named, looked up by the bot:\n{about}]"
         content: list[dict] = [{"type": "text", "text": f"{who}: {question}{note}"}]
         content += [{"type": "image", "source": {"type": "url", "url": u}} for u in imgs]
         messages = history + [{"role": "user", "content": content}]
@@ -1610,16 +1668,20 @@ class Agent:
         from zoneinfo import ZoneInfo
         tz = ZoneInfo("America/New_York")
         final = ""
-        quick = True
+        system = self.system()  # built once: Claude's reasoning is only valid while the prompt before it stays the same
         rounds = 16 if len(imgs) > 4 else 10
-        async with httpx.AsyncClient(timeout=180) as http:
+        async with httpx.AsyncClient(timeout=self.ai.timeout) as http:
             for _ in range(rounds):
-                body, quick = await self._next(http, tools, messages, 8000 if len(imgs) > 4 else 4000, quick)
+                body = (await self._call(http, tools, messages, 16000 if len(imgs) > 4 else 8000, system)).json()
                 blocks = self._clean_blocks(body.get("content", []))
                 messages.append({"role": "assistant", "content": blocks or [{"type": "text", "text": "(no text)"}]})
                 final = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
                 uses = [b for b in blocks if b.get("type") == "tool_use"]
                 if body.get("stop_reason") != "tool_use" or not uses:
+                    if body.get("stop_reason") == "refusal":
+                        final = "Can't help with that one."
+                    elif body.get("stop_reason") == "max_tokens" and not final:
+                        final = "That was too much to get through in one go. Try asking for less at once."
                     break
                 results = []
                 for u in uses:
@@ -1646,6 +1708,8 @@ class Agent:
                                 out = await self.ids.link(target, str(inp.get("discord", "")), str(inp.get("gamertag", "")), verified=admin)
                             else:
                                 out = await self.ids.unlink(target, str(inp.get("discord", "")))
+                        elif u["name"] == "bookings":
+                            out = await self.bookings()
                         elif u["name"] == "remember":
                             rid = inp.get("replaces")
                             out = await self.memory.remember(inp.get("note", ""), msg.author.name, today_et(),

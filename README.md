@@ -115,37 +115,51 @@ tests/test_bot.py      offline tests
 
 `players` / `po_players` hold per-game averages (`pts`, `reb`, `ast`, `stl`, `blk`, `to`, `fg`, `tp`, `ft`, `opp`, `net`, `grd`, `gp`). Each game has a `label`, `playoff` flag and two `sides` with full box score lines.
 
-## @mention answers (Grok)
+## @mention answers
 
-Tag the bot in any channel it can see ("@PACT 2K League who leads in steals?") and it answers with Grok (xAI),
-using the league data in `data/league.json`. Only Discord users listed in `ALLOWED_USERNAMES` /
-`ALLOWED_USER_IDS` get conversational answers; everyone else gets a short refusal and no LLM reply.
-Slash commands stay available to everyone.
+Tag the bot in any channel it can see ("@PACT 2K League who leads in steals?") and it answers from the league data.
+Only Discord users listed in `ALLOWED_USERNAMES` / `ALLOWED_USER_IDS` get conversational answers; everyone else gets a
+short refusal and no AI reply. Slash commands stay available to everyone.
 
-Extra environment variables:
+**Which AI does what.** Code picks one before anything is sent, and neither covers for the other.
+
+| Work | Who | If it's off or down |
+|---|---|---|
+| Plain jokes from an admin ("roast my jumpshot") | Grok | A stock line |
+| Everything else in chat, screenshots, #transactions, `/find-missing`, columns, press questions | Claude | Says it can't answer right now, or skips the work. Never Grok |
+| Slash commands, ✅ approvals, Game Center, Game Night | No AI | Not affected |
+
+A message only counts as a plain joke when it asks for one and nothing in it could need a fact: numbers, games, seasons,
+moves, questions, links, quotes, screenshots, role or channel mentions, hidden players, or a reply to anything but one
+of Grok's own jokes all go to Claude. So do DMs and channels @everyone can't see. Grok gets a short prompt and the joke
+request, plus its last joke if someone replies to it. It never gets tools, IDs, league data, notes or channel history,
+and a joke that states a number, a season or a deal is swapped for a stock line (`pactbot/banter.py`).
 
 | Variable | What it is |
 |---|---|
-| `XAI_API_KEY` | API key from console.x.ai. Setting it turns the bot on with Grok |
-| `XAI_MODEL` | Optional, default `grok-4.7` (must support tool calling and image input). Used for screenshots, transactions, columns and anything that proposes a league change |
-| `XAI_CHAT_MODEL` | Optional, default `grok-4.20-0309-non-reasoning`. Quicker model for plain @mention chat. The same `XAI_API_KEY` must be allowed to use both models; if this one is refused, chat falls back to `XAI_MODEL` |
-| `AI_PROVIDER` | Optional: `xai` or `anthropic`. Default is `xai` when `XAI_API_KEY` is set. **Set `anthropic` to roll back to Claude** |
-| `ANTHROPIC_API_KEY` | Only for the Claude path (AI_PROVIDER=anthropic), from console.anthropic.com |
+| `ANTHROPIC_API_KEY` | Claude's key, from console.anthropic.com |
+| `ANTHROPIC_MODEL` | Optional, default `claude-sonnet-5-6` (must support tools and images) |
+| `XAI_API_KEY` | Grok's key, from console.x.ai. Only used for jokes |
+| `XAI_CHAT_MODEL` | Optional, default `grok-4.20-0309-non-reasoning` |
+| `AI_OFF` | Optional: `grok`, `claude` or `grok,claude` to switch them off |
+| `BANTER_CHANNELS` | Optional: names or ids of private channels where plain jokes may go to Grok |
 | `ALLOWED_USERNAMES` | Comma-separated Discord usernames allowed to tag the bot (e.g. `cassiusclayed,cutcarter`) |
 | `ALLOWED_USER_IDS` | Optional: numeric Discord user IDs, same purpose |
-| `ANTHROPIC_MODEL` | Optional, Claude path only, default `claude-sonnet-5-5` |
 | `MAX_DAILY_CALLS` | Optional safety cap per day, default 200 |
 
-The bot's voice is set in `PROMPT` in `pactbot/agent.py`: a foul-mouthed, disrespectful group-chat heckler. The
-prompt sets no content limits for chat. The AI columns and press questions keep theirs: no slurs, no profanity and nothing
-about real lives (`pactbot/journalists.py`, `pactbot/media.py`). There is no separate "media mode" any more; it's always on.
+`AI_PROVIDER` and `XAI_MODEL` are no longer used.
 
-**AI provider** (`pactbot/llm.py`). Both providers are called through the same Messages-style API (tools, images,
-tool results), so the agent loop is identical. xAI serves it at `https://api.x.ai/v1/messages`; Claude at
-`https://api.anthropic.com/v1/messages`. `AI_PROVIDER` picks one (default `xai` when `XAI_API_KEY` is set, else
-`anthropic`). Rate limits, overloads and 5xx errors are retried twice. If the provider can't fetch a screenshot link,
-the bot downloads the image itself and sends it inline; if that fails too, the image is replaced with a note so the
-question still gets answered. The daily caps (`MAX_DAILY_CALLS`, `PER_USER_DAILY`) are unchanged.
+The bot's voice is set in `PROMPT` in `pactbot/agent.py` (Claude) and `PROMPT` in `pactbot/banter.py` (Grok): a
+foul-mouthed, disrespectful group-chat heckler that doesn't use slurs. Rulings, approvals, corrections and errors are
+said straight. The AI columns and press questions are stricter: no slurs, no profanity and nothing about real lives
+(`pactbot/journalists.py`, `pactbot/media.py`).
+
+**Calls** (`pactbot/llm.py`). At startup the bot asks Anthropic whether the key can use the model and logs the answer;
+nothing is generated or billed. That can't see a spend limit: if the Anthropic account hits its own monthly limit or runs out of credit,
+the bot says so in chat, and raising it at platform.claude.com/settings/spend-limits fixes it without a redeploy. Rate limits, overloads and 5xx errors are retried twice. If Claude can't fetch a
+screenshot link, the bot downloads the image itself and sends it inline; if that fails too, the image is replaced with a
+note so the question still gets answered. Each call logs its job, model, result, tools, time and tokens, never the
+messages. The daily caps (`MAX_DAILY_CALLS`, `PER_USER_DAILY`) count jokes too.
 
 **All-time (career) leaders.** The bot's `leaders` tool takes `season: "all"` (also "career" or "all-time") and
 returns a leaderboard across every season in `league.json` (S1, S2, S3, ...). It adds up the per-game box
@@ -157,9 +171,18 @@ Hidden players are left out. Graded-out lines count as games with zero stats, as
 
 ## Conversation and site updates (v2)
 
-Mentions and replies go to an AI agent (Grok by default) (`pactbot/agent.py`) with tools for player game logs, box scores,
+Mentions and replies other than plain jokes go to Claude (`pactbot/agent.py`) with tools for player game logs, box scores,
 leaders, teams, contracts, transactions, reviews and media day. It loads `league_notes.md` from the stats site
 for background knowledge.
+
+**Seasons and sources** (`pactbot/lookup.py`). Every lookup names its season. Naming none means the newest season with
+games; a season that doesn't exist, or has no games yet, gets its own answer and never another season's numbers. Who
+someone played for in a season comes from box scores, who they're on now from the newest contract sheet, and what's
+booked from Game Center's public board. `versus` works out one player's games against one team or player in Python:
+each game with its id, line and result, plus the count, record and averages, with regular season and playoffs apart.
+Each question goes out with a line on the speaker and up to five players or teams it names, not the whole stat table. When
+the site or the contract sheet hasn't been read for an hour, lookups start with a warning the bot passes on.
+`/player` and `/roster` use the same current teams.
 
 It can also **propose** site changes: `add_game` (from attached box score screenshots), `grade_out` and
 `set_game_date`. The bot posts the parsed change and waits for an allowed user to react ✅ (❌ cancels).
@@ -185,7 +208,6 @@ real-data check in `tests/test_validate_s3.py`.
 
 | Variable | What it is |
 |---|---|
-| `XAI_API_KEY` / `XAI_MODEL` / `AI_PROVIDER` | See above. Default model `grok-4.7`; `AI_PROVIDER=anthropic` rolls back to Claude (then `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` apply) |
 | `GITHUB_TOKEN` | Fine-grained token with Contents read/write on `jonwill08/pact-stats` only. Without it, the bot can't propose edits. |
 | `GITHUB_REPO` | Default `jonwill08/pact-stats` |
 | `LEAGUE_NOTES_URL` | Optional; default is `league_notes.md` next to `LEAGUE_DATA_URL` |
@@ -205,7 +227,7 @@ How it works:
 1. A new post in the transactions channel (any text channel whose name contains "transactions", or
    `TRANSACTIONS_CHANNEL_ID`) goes through a cheap keyword prefilter. Chatter never reaches the model; a post with a
    screenshot always does.
-2. Grok reads the text and up to 4 screenshots and returns structured moves: sign, release/waive/cut, trade (every
+2. Claude reads the text and up to 4 screenshots and returns structured moves: sign, release/waive/cut, trade (every
    piece) and contract change (re-sign, extension, option exercised), with team, gamertag, years, option type and the
    reserve / guaranteed-starter / no-trade flags. Awards and anything that isn't a move are skipped.
 3. Names are matched to gamertags from @mentions, links.json in private state, league aliases, the contract
@@ -239,9 +261,9 @@ the ✅. The bot reloads `league.json` every 5 minutes, so roster and contract a
 10 minutes. Right after a ✅, the bot's own team / contracts / transactions answers use the committed file for 15 minutes,
 so they're current immediately.
 
-**Cost.** Grok is only called for posts in the transactions channel that pass the prefilter (one call per post, plus one
+**Cost.** Claude is only called for posts in the transactions channel that pass the prefilter (one call per post, plus one
 per correction). Each call logs its tokens and an estimated cost (`TX_PRICE_IN_PER_M` / `TX_PRICE_OUT_PER_M`, default
-$3 / $15 per million tokens; set them to the real xAI prices for accurate logs). Expect roughly a cent or two per post.
+$2 / $10 per million tokens, the Claude Sonnet 5.6 price). Expect roughly a cent or two per post.
 
 Optional environment variables (all have defaults):
 
@@ -251,7 +273,7 @@ Optional environment variables (all have defaults):
 | `TRANSACTIONS_WATCH` | `1` | `0` turns the live watcher off (tools and backfill still work) |
 | `TRANSACTIONS_THREADS` | `0` | `1` posts each proposal in a thread on the post instead of a reply |
 | `TRANSACTIONS_MODEL` | the bot's model | Model for reading posts |
-| `TX_PRICE_IN_PER_M`, `TX_PRICE_OUT_PER_M` | `3`, `15` | USD per million tokens, for the cost log only |
+| `TX_PRICE_IN_PER_M`, `TX_PRICE_OUT_PER_M` | `2`, `10` | USD per million tokens, for the cost log only |
 | `TX_BACKFILL_CAP` | `10` | Proposals per backfill run |
 | `TX_BACKFILL_PARSE_CAP` | `40` | Model calls per backfill run |
 
@@ -352,8 +374,8 @@ switch GitHub league writes, and it refuses `--apply-migrations`.
 Unmatched identities stay unverified. Aliases are matched before a rookie check. Award
 eligibility uses every season in the pinned site awards. Caps are 12 plus titles. Roster
 counts exclude the captain and commissioner-confirmed benched players. Existing sheet
-warnings stay on the row. Prior exercised team options and returning expired players stay
-pending for cutcarter.
+warnings stay on the row. Prior exercised team options stay pending for
+cutcarter. Signing a player whose deal expired in the offseason never uses up a team's one re-signing.
 
 Rule fixtures for later frontend simulations: `tests/fixtures/league_rule_fixtures.json`.
 

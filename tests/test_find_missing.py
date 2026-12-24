@@ -95,7 +95,7 @@ class League:
 class FakeExtractor:
     def __init__(self, reply):
         self.reply = reply
-        self.cfg = SimpleNamespace(name="Grok", model="grok-4.7", provider="xai")
+        self.cfg = SimpleNamespace(name="Claude", model="claude-test", provider="anthropic")
         self.calls = self.in_tokens = self.out_tokens = 0
         self.errors = []
         self.prompts = []
@@ -200,9 +200,9 @@ def test_conflicts_are_marked():
 def test_model_failure_still_reports():
     ctx, _ = build()
     ex = FakeExtractor(None)
-    ex.errors.append("Grok API 500")
+    ex.errors.append("Claude API 500")
     res = asyncio.run(fm.run_sweep(ctx, None, League(), extractor=ex, now=NOW))
-    assert "Model problem: Grok API 500" in res["markdown"]
+    assert "Model problem: Claude API 500" in res["markdown"]
     assert all(r["status"] == "not found" for r in res["json"]["gaps"]["null_gamertags"])
 
 
