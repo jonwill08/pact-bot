@@ -262,7 +262,8 @@ does for games).
 server, the bot's role needs, in the transactions channel and wherever admins chat with it: **View Channel**, **Read
 Message History** (live posts and the backfill), **Send Messages**, **Add Reactions** (it pre-adds ✅/❌ and marks saved
 posts; admins can add them by hand otherwise). With `TRANSACTIONS_THREADS=1` it also
-needs **Create Public Threads** and **Send Messages in Threads**. Reactions and messages use the default gateway intents;
+needs **Create Public Threads** and **Send Messages in Threads**. **Manage Messages** is optional: with it, a closed
+approval loses everyone's reactions; without it, only the bot's own ✅ and ❌. Reactions and messages use the default gateway intents;
 no Members intent is needed.
 
 Limits: edited or deleted posts aren't re-read; a move the model misreads still needs an admin to catch it before ✅;
