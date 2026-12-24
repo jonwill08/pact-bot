@@ -258,7 +258,7 @@ def test_prompt_has_new_voice_and_keeps_the_other_sections():
     assert "Media mode" not in PROMPT and "hype man" not in PROMPT
     for section in ("\nFacts\n", "\nWho's who\n", "\nContext\n", "\nMemory\n", "\nWho can change the site\n"):
         assert section in PROMPT
-    for ph in ("{hidden_rule}", "{good}", "{today}", "{season}", "{qual}", "{whos_who}", "{memory}", "{notes}", "{snapshot}"):
+    for ph in ("{hidden_rule}", "{good}", "{today}", "{season}", "{qual}", "{whos_who}", "{memory}", "{notes}", "{seasons}"):
         assert ph in PROMPT
 
 

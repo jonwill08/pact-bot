@@ -174,6 +174,15 @@ Mentions and replies other than plain jokes go to Claude (`pactbot/agent.py`) wi
 leaders, teams, contracts, transactions, reviews and media day. It loads `league_notes.md` from the stats site
 for background knowledge.
 
+**Seasons and sources** (`pactbot/lookup.py`). Every lookup names its season. Naming none means the newest season with
+games; a season that doesn't exist, or has no games yet, gets its own answer and never another season's numbers. Who
+someone played for in a season comes from box scores, who they're on now from the newest contract sheet, and what's
+booked from Game Center's public board. `versus` works out one player's games against one team or player in Python:
+each game with its id, line and result, plus the count, record and averages, with regular season and playoffs apart.
+Each question goes out with a line on the speaker and up to five players or teams it names, not the whole stat table. When
+the site or the contract sheet hasn't been read for an hour, lookups start with a warning the bot passes on.
+`/player` and `/roster` use the same current teams.
+
 It can also **propose** site changes: `add_game` (from attached box score screenshots), `grade_out` and
 `set_game_date`. The bot posts the parsed change and waits for an allowed user to react ✅ (❌ cancels).
 Approved changes are committed to the `pact-stats` repo, which rebuilds the site.

@@ -28,6 +28,14 @@ STATS = {
 }
 
 
+STALE_SECONDS = 3600  # both sources are normally read every five minutes
+
+
+def _ago(seconds: float) -> str:
+    n, unit = (seconds / 3600, "hour") if seconds < 172800 else (seconds / 86400, "day")
+    return f"{int(n)} {unit}{'s' * (int(n) != 1)}"
+
+
 class League:
     def __init__(self, url: str | None = None, refresh_seconds: int = 300):
         self.url = url
@@ -36,6 +44,8 @@ class League:
         self.loaded_at = 0.0
         self.source = ""
         self.sheet: dict | None = None  # contract sheet read from the league database, when that is the writer
+        self.sheet_at = 0.0  # when that sheet was last read
+        self.sheet_expected = False  # contracts live in the database, so league.json's copy misses approved moves
 
     # ---------- loading ----------
     def load(self) -> None:
@@ -64,12 +74,25 @@ class League:
         That copy can be a season behind, so it is good enough to read from and never to save a game against."""
         return bool(self.url) and self.source == str(LOCAL_FILE)
 
-    def use_sheet(self, sheet: dict | None) -> None:
+    def stale(self) -> str:
+        """What an answer has to admit when the data behind it is old. Empty when everything is fresh."""
+        out, now = [], time.time()
+        if self.on_backup:
+            out.append("The stats site can't be read, so this comes from a copy packed in the bot that can be a season behind.")
+        elif self.url and now - self.loaded_at > STALE_SECONDS:
+            out.append(f"The stats site hasn't answered for {_ago(now - self.loaded_at)}, so newer games may be missing.")
+        if self.sheet and now - self.sheet_at > STALE_SECONDS:
+            out.append(f"The contract sheet was last read {_ago(now - self.sheet_at)} ago, so newer moves may be missing.")
+        elif self.sheet_expected and not self.sheet:
+            out.append("The live contract sheet can't be read, so contracts and current teams come from an older copy and may miss approved moves.")
+        return " ".join(out)
+
+    def use_sheet(self, sheet: dict | None, read_at: float | None = None) -> None:
         """Answer contract, transaction and free-agent questions from the league database's sheet.
 
         With database moves on, approved moves never reach league.json, so its copies stay frozen."""
         if sheet and sheet.get("CONTRACTS4"):
-            self.sheet = sheet
+            self.sheet, self.sheet_at = sheet, time.time() if read_at is None else read_at
             self._overlay()
 
     def _overlay(self) -> None:
@@ -184,8 +207,14 @@ class League:
         n, team = pick
         return f"S{d.get('season', '1')} pick {n} (round {(n - 1) // 6 + 1}) by {team}"
 
+    @property
+    def roster_season(self) -> str:
+        """Whose rosters are the current ones: the season being recorded once its contract sheets are posted."""
+        return self.recording if self.season(self.recording).get("rosters") else self.current
+
     def current_team(self, name: str) -> str | None:
-        for team, roster in self.season().get("rosters", {}).items():
+        """Who a player is on now, by the newest contract sheet. Box scores say who they played for in a past season."""
+        for team, roster in (self.season(self.roster_season).get("rosters") or {}).items():
             if name in roster:
                 return team
         return None

@@ -112,6 +112,10 @@ def test_before_the_first_game_two_captains_book_two(cluster):
         assert b["confirmed"][0]["teams"] == ["Team Alpha", "Team Bravo"]
         assert {"teams": ["Team Alpha", "Team Bravo"], "left": 2, "reserved": 2} in b["remaining"]
         assert len(b["remaining"]) == 6  # each pair once
+        # The chat's bookings lookup reads the same public board.
+        from pactbot.lookup import bookings_text
+        said = bookings_text(await gc.board())
+        assert "Booked, not played yet: Team Alpha vs Team Bravo (2 games)" in said and CAP["Alpha"] not in said
     play(cluster.uri, go)
 
 

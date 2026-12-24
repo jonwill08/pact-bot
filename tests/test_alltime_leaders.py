@@ -111,4 +111,4 @@ def test_hidden_players_excluded_from_career():
 
 def test_single_season_leaders_unchanged():
     out = agent.run_tool("leaders", {"stat": "pts", "season": "1", "n": 1})
-    assert out.startswith("1. IICertifiedII")
+    assert out.splitlines()[1].startswith("1. IICertifiedII")
