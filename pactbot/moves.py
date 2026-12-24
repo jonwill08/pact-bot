@@ -189,11 +189,20 @@ def known_gamertags(m: dict, league_raw: dict | None = None) -> dict:
     return out
 
 
-def in_season(league_raw: dict | None) -> bool:
-    """True from the recording season's first logged game until its champion is decided."""
+def recording_season(league_raw: dict | None) -> dict:
     raw = league_raw or {}
     season = str(raw.get("recording_season") or raw.get("current_season") or "")
-    return ((raw.get("seasons") or {}).get(season) or {}).get("status") == "in progress"
+    return (raw.get("seasons") or {}).get(season) or {}
+
+
+def in_season(league_raw: dict | None) -> bool:
+    """True from the recording season's first logged game until its champion is decided."""
+    return recording_season(league_raw).get("status") == "in progress"
+
+
+def in_playoffs(league_raw: dict | None) -> bool:
+    """True from the recording season's first logged playoff game until its champion is decided."""
+    return in_season(league_raw) and any(g.get("playoff") for g in recording_season(league_raw).get("games") or [])
 
 
 def box_score_players(league_raw: dict | None) -> set[str]:
@@ -512,11 +521,15 @@ def warnings(mv: dict, m: dict, league_raw: dict | None = None, today: dt.date |
             out.append(f"4-year deals are for award winners and first-round picks; {p} is neither on file")
         if y > 4:
             out.append(f"{y} years is over the 4-year max")
-        if k == "contract_change" and mv.get("change") == "re-sign" and mv.get("team"):
+        # A reserve can sign a new deal in the offseason, just not during the season or playoffs (Jon, Dec 24).
+        if in_season(league_raw) and k == "contract_change" and mv.get("change") == "re-sign" and mv.get("team"):
             for t, i in find_active(m, p, mv["team"]):
                 if "reserve" in str(t["rows"][i][2]).lower():
-                    out.append(f"{p} is on a reserve deal, and reserve deals can't be re-signed")
+                    out.append(f"{p} is on a reserve deal, and reserve deals can't be re-signed during the season or playoffs")
     if k == "trade":
+        # The trade deadline is when the playoffs start (Jon, Dec 24).
+        if in_playoffs(league_raw):
+            out.append("the trade deadline has passed: it's when the playoffs start")
         for pc in mv.get("pieces", []):
             if pc.get("other"):
                 continue
