@@ -1,4 +1,4 @@
-"""Which season a question means, who played for whom, and one player against one opponent.
+"""Which season a question means, who played for whom, and one player or team against another.
 
 What each fact comes from:
   games, results, stat lines, who someone played for in a season   box scores (league.json games)
@@ -102,16 +102,35 @@ def pick_opponent(league, text: str, seasons: list[str]) -> tuple[str, str]:
     raise NoAnswer(f"No team or player called '{str(text)[:40]}' in the data. The teams are {_listed(teams)}." if teams else "No such opponent.")
 
 
-def meetings(league, player: str, kind: str, opponent: str, s: str) -> list[dict]:
-    """Every game that season where the player faced the opponent, in the order the site lists them."""
+def meetings(league, who: str, kind: str, opponent: str, s: str) -> list[dict]:
+    """Every game that season where a player (or a whole team) faced the opponent, in the order the site lists them.
+    `line` is the player's stat line, None when `who` is a team."""
     out = []
     for g in league.games(s):
         for me, them in (g["sides"], g["sides"][::-1]):
-            line = next((p for p in me["players"] if p["p"] == player), None)
-            if line and (them["team"] == opponent if kind == "team" else any(p["p"] == opponent for p in them["players"])):
+            line = next((p for p in me["players"] if p["p"] == who), None)
+            if (line or me["team"] == who) and (them["team"] == opponent if kind == "team" else any(p["p"] == opponent for p in them["players"])):
                 out.append({"game": g, "season": s, "me": me, "them": them, "line": line, "won": me["pts"] > them["pts"],
                             "playoff": bool(g.get("playoff"))})
     return out
+
+
+def meet(league, who: str, opponent: str, season=None, stage: str | None = None, every: bool = False, team: bool = False) -> dict:
+    """Which games a "how did X do against Y" question is about. Raises NoAnswer when it can't be worked out."""
+    seasons = [s for s in league.seasons() if league.games(s)] if every else [pick_season(league, season)]
+    if not every:
+        need_games(league, seasons[0])
+    stage = stage if stage in STAGES else "both"
+    if team:
+        kind, who = pick_opponent(league, who, seasons)
+        if kind != "team":
+            raise NoAnswer(f"{who} is a player. Ask again with them as the player.")
+    kind, foe = pick_opponent(league, opponent, seasons)
+    if foe == who:
+        raise NoAnswer(f"That's the same {kind} on both sides.")
+    found = [r for s in seasons for r in meetings(league, who, kind, foe, s)]
+    return {"who": who, "team": team, "kind": kind, "foe": foe, "seasons": seasons, "stage": stage, "found": found,
+            "rows": [r for r in found if stage == "both" or r["playoff"] == (stage == "playoffs")]}
 
 
 def _shots(rows: list[dict], key: str) -> str:
@@ -124,30 +143,26 @@ def _shots(rows: list[dict], key: str) -> str:
 
 def _summary(rows: list[dict]) -> str:
     n, wins = len(rows), sum(r["won"] for r in rows)
+    head = f"{n} game{'s' * (n != 1)}, {wins}-{n - wins}"
+    if rows[0]["line"] is None:
+        return f"{head}. Average score: {sum(r['me']['pts'] for r in rows) / n:.1f} to {sum(r['them']['pts'] for r in rows) / n:.1f}"
     each = ", ".join(f"{sum(int(r['line'].get(k) or 0) for r in rows) / n:.1f} {k}" for k in COUNTED)
-    return f"{n} game{'s' * (n != 1)}, {wins}-{n - wins}. Averages: {each}. Shooting: {_shots(rows, 'fg')} FG, {_shots(rows, 'tp')} 3P, {_shots(rows, 'ft')} FT"
+    return f"{head}. Averages: {each}. Shooting: {_shots(rows, 'fg')} FG, {_shots(rows, 'tp')} 3P, {_shots(rows, 'ft')} FT"
 
 
-def versus(league, player: str, opponent: str, season=None, stage: str | None = None, every: bool = False) -> str:
-    """One player's games against one team, or against one other player. Every number is worked out here."""
-    seasons = [s for s in league.seasons() if league.games(s)] if every else [pick_season(league, season)]
-    if not every:
-        need_games(league, seasons[0])
-    stage = stage if stage in STAGES else "both"
-    kind, foe = pick_opponent(league, opponent, seasons)
-    if kind == "player" and foe == player:
-        raise NoAnswer("That's the same player on both sides.")
-    found = [r for s in seasons for r in meetings(league, player, kind, foe, s)]
-    rows = [r for r in found if stage == "both" or r["playoff"] == (stage == "playoffs")]
+def versus(league, who: str, opponent: str, season=None, stage: str | None = None, every: bool = False, team: bool = False) -> str:
+    """One player or team against one team or player. Every number is worked out here."""
+    m = meet(league, who, opponent, season, stage, every, team)
+    who, foe, seasons, stage, rows, found = (m[k] for k in ("who", "foe", "seasons", "stage", "rows", "found"))
     when = f"Season{'s' * (len(seasons) > 1)} {_listed(seasons)}"
-    head = f"{player} against {foe}, {when}, {STAGES[stage]}, from box scores"
+    head = f"{who} against {foe}, {when}, {STAGES[stage]}, from box scores"
     if not rows:
         out = [f"{head}: they didn't meet."]
         if found:
             other = "playoffs" if stage == "regular" else "regular season"
             out.append(f"They did meet {len(found)} time{'s' * (len(found) != 1)} in the {other}, which wasn't asked for.")
-        for s in seasons:
-            out.append(f"Season {s}: " + (f"played for {got}" if (got := played_for(league, player, s)) else "didn't play") + ".")
+        for s in () if team else seasons:
+            out.append(f"Season {s}: " + (f"played for {got}" if (got := played_for(league, who, s)) else "didn't play") + ".")
         return "\n".join(out)
     out = [f"{head}: {_summary(rows)}."]
     if len({r["playoff"] for r in rows}) == 2:
@@ -155,10 +170,10 @@ def versus(league, player: str, opponent: str, season=None, stage: str | None = 
                 (("regular season", [r for r in rows if not r["playoff"]]), ("playoffs", [r for r in rows if r["playoff"]]))]
     for r in rows:
         g, p = r["game"], r["line"]
-        out.append(f"- S{r['season']} {g.get('label')} (id {g['id']}{', ' + g['date'] if g.get('date') else ''}): for {r['me']['team']}, "
-                   f"{'W' if r['won'] else 'L'} {r['me']['pts']}-{r['them']['pts']} vs {r['them']['team']}. "
-                   + " ".join(f"{p.get(k, 0)} {k}" for k in COUNTED) + f", {p.get('fg')} FG, {p.get('tp')} 3P, {p.get('ft')} FT"
-                   + (" (graded out, counts as zeros)" if p.get("note") == "Graded out" else ""))
+        out.append(f"- S{r['season']} {g.get('label')} (id {g['id']}{', ' + g['date'] if g.get('date') else ''}): "
+                   + (f"for {r['me']['team']}, " if p else "") + f"{'W' if r['won'] else 'L'} {r['me']['pts']}-{r['them']['pts']} vs {r['them']['team']}"
+                   + (". " + " ".join(f"{p.get(k, 0)} {k}" for k in COUNTED) + f", {p.get('fg')} FG, {p.get('tp')} 3P, {p.get('ft')} FT"
+                      + (" (graded out, counts as zeros)" if p.get("note") == "Graded out" else "") if p else ""))
     return "\n".join(out)
 
 

@@ -55,7 +55,7 @@ class FakeMsg:
 
 def make_agent():
     ag = Agent(SimpleNamespace(user=SimpleNamespace(id=0)), SimpleNamespace(
-        raw={}, current="3", maybe_refresh=lambda: None, games=lambda *a: [], standings=lambda *a: [], all_players=lambda: []))
+        raw={}, current="3", maybe_refresh=lambda: None, games=lambda *a: [], standings=lambda *a: [], all_players=lambda: [], known_teams=lambda *a: set(), seasons=lambda: ["3"]))
     ag.gh_token = "x"
     ag.notes = "n"
     ag.notes_at = 1e18
