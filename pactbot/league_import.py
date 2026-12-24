@@ -24,7 +24,6 @@ from pactbot.league_rules import (
     evaluate_league,
     is_no_trade,
     is_reserve,
-    is_returning_expired,
     is_starter,
     option_exercised,
     option_kind,
@@ -309,8 +308,6 @@ def build_facts(source_dir: Path, source_rev: str) -> dict:
             if option_exercised(deal) or "option year" in str(row[5] or "").lower():
                 flags.append("pending_prior_option")
             note = str(row[5] or "")
-            if is_returning_expired(note, deal):
-                flags.append("pending_resign")
             reserve = is_reserve(deal)
             contracts.append({
                 "contract_id": f"{SEASON}:{pid}",
@@ -628,7 +625,7 @@ def import_facts(conn, facts: dict) -> dict:
                 (f"sheet-fix:{team['team_id']}", SEASON, team["name"], ["sheet_warning"], team["fix"]),
             )
     for team_name, findings in facts["findings"].items():
-        pending = [f for f in findings if f["code"] in ("pending_prior_option", "pending_resign", "unverified_identity")]
+        pending = [f for f in findings if f["code"] in ("pending_prior_option", "unverified_identity")]
         if not pending:
             continue
         cur.execute(

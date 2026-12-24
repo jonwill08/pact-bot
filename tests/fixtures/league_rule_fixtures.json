@@ -119,7 +119,7 @@
       "expect_codes": ["pending_prior_option", "roster_under"]
     },
     {
-      "id": "returning-expired-stays-pending",
+      "id": "returning-expired-uses-no-re-signing",
       "team": {
         "team": "Team Demo",
         "captain": "DemoCap",
@@ -130,7 +130,7 @@
         ]
       },
       "context": {"titles": {}, "award_names": [], "box_players": ["returner"], "aliases": {}},
-      "expect_codes": ["pending_resign", "roster_under"]
+      "expect_codes": ["roster_under"]
     }
   ]
 }
