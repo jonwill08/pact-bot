@@ -212,3 +212,10 @@ def test_a_restart_finds_the_saved_approval_and_its_channel():
     del second.save_pending, second.load_pending
     assert catch_up(second) == 1
     assert asyncio.run(store.read("pending.json")).data == {}
+
+
+def test_missed_number_drops_that_game_once():
+    ag, chan, msg = setup({"1️⃣": [ADMIN]}, games=[game(), game("Team Cut", "Team Tre", 60, 50, "z")])
+    assert catch_up(ag) == 1 and catch_up(ag) == 0
+    left = ag.pending[MID]["args"]["games"]
+    assert [g["sides"][0]["team"] for g in left] == ["Team Cut"] and not ag.puts
