@@ -85,7 +85,7 @@ def _embed(v: dict, box_link) -> discord.Embed:
     return discord.Embed(title=f"{v['team']} has five · Ready until {when(v['expires_at'])}", description="\n".join(lines), color=GOLD)
 
 
-ACTS = "challenge|cancel|accept|decline|played|release|ask1|ask2|open"
+ACTS = "challenge|cancel|accept|decline|played|release|password|setpw|ask1|ask2|open"
 
 
 class GameButton(discord.ui.DynamicItem[discord.ui.Button], template=rf"gc:(?P<act>{ACTS}):(?P<ref>[0-9a-f-]+)"):
@@ -119,6 +119,7 @@ def post_view(v: dict, guild_id: int) -> discord.ui.View | None:
             return None
         items = [] if v["testing"] else [discord.ui.Button(label="Post box scores", url=f"https://discord.com/channels/{guild_id}/{v['results_channel_id']}")]
         if k["status"] == "confirmed":
+            items.append(GameButton("password", k["booking_id"], "Game password", B.primary))
             items.append(GameButton("played", k["booking_id"], "Games played"))
             if not k["review_note"]:
                 items.append(GameButton("release", k["booking_id"], "Release games"))
@@ -145,6 +146,26 @@ class ReleaseForm(discord.ui.Modal, title="Release unplayed games"):
     async def on_submit(self, inter: discord.Interaction) -> None:
         await inter.response.defer(ephemeral=True, thinking=True)
         await self.desk.answer(inter, self.desk.gc.release(inter.user.id, self.booking_id, str(self.reason)))
+
+
+class PasswordForm(discord.ui.Modal, title="Game password"):
+    """Asked for when a team readies up (`minutes`), or later from the booked post (`booking_id`)."""
+    def __init__(self, desk: "Desk", *, minutes: int | None = None, booking_id=None):
+        super().__init__(timeout=900)
+        self.desk, self.minutes, self.booking_id = desk, minutes, booking_id
+        self.password = discord.ui.TextInput(label="Game password (optional)" if minutes else "Game password", required=not minutes, max_length=50,
+                                             placeholder="Only the captain you book sees it. You can add it later." if minutes else "Only the two captains can see it.")
+        self.add_item(self.password)
+
+    async def on_submit(self, inter: discord.Interaction) -> None:
+        # Both forms open from a private message, which the answer replaces.
+        await inter.response.edit_message(content="One moment…", view=None)
+        who, text = inter.user.id, str(self.password)
+        await self.desk.answer(inter, self.desk._open(who, self.minutes, text) if self.minutes else self.desk.gc.set_password(who, self.booking_id, text))
+
+
+def shown_password(text: str) -> str:
+    return f"`` {text} ``"  # double ticks, so a password with a tick in it still shows as typed
 
 
 # ---------------- the bot's side ----------------
@@ -188,14 +209,24 @@ class Desk:
         if act == "release":
             await inter.response.send_modal(ReleaseForm(self, UUID(ref)))
             return
-        private = act in ("ask1", "ask2", "open")  # these sit on a private message, which is replaced by the answer
+        if act in ("open", "setpw"):
+            await inter.response.send_modal(PasswordForm(self, minutes=int(ref)) if act == "open" else PasswordForm(self, booking_id=UUID(ref)))
+            return
+        private = act in ("ask1", "ask2")  # these sit on a private message, which is replaced by the answer
         if private:
             await inter.response.edit_message(content="One moment…", view=None)
         else:
             await inter.response.defer(ephemeral=True, thinking=True)
         gc, who = self.gc, inter.user.id
-        if act == "open":
-            await self.answer(inter, self._open(who, int(ref)))
+        if act == "password":
+            async def show():
+                p = await gc.password(who, UUID(ref))
+                shown = shown_password(p["password"])
+                if not p["mine"]:
+                    return f"{p['host']}'s game password: {shown}" if p["password"] else f"{p['host']} hasn't added the game password yet. You'll get a ping when they do."
+                await inter.followup.send(f"Your game password: {shown}\n{p['guest']}'s captain can see it too." if p["password"] else f"There's no game password yet. Add it so {p['guest']} can join.",
+                                          view=buttons(GameButton("setpw", ref, "Change it" if p["password"] else "Add it", discord.ButtonStyle.primary)), ephemeral=True, allowed_mentions=QUIET)
+            await self.answer(inter, show())
         elif act == "challenge":
             async def offer():
                 o = await gc.offer(who, UUID(ref), await self.official())
@@ -211,13 +242,14 @@ class Desk:
         elif act == "accept":
             async def accept():
                 k = await gc.accept(who, UUID(ref), await self.official())
-                return f"Booked: {plural(k['games'])} with {k['guest']}. Post each box score as usual when you're done."
+                return (f"Booked: {plural(k['games'])} with {k['guest']}. Post each box score as usual when you're done."
+                        + ("" if k["password"] else f"\nPress **Game password** on the post to add it, so {k['guest']} can join."))
             await self.answer(inter, accept())
         else:
             await self.answer(inter, {"cancel": gc.cancel, "decline": gc.decline, "played": gc.played}[act](who, UUID(ref)))
 
-    async def _open(self, who, minutes) -> str:
-        r = await self.gc.ready(who, minutes, await self.official())
+    async def _open(self, who, minutes, password="") -> str:
+        r = await self.gc.ready(who, minutes, await self.official(), password)
         await self.refresh()
         if not (await self.gc.view(r["ready_id"]))["message_id"]:
             return "Your team is ready, but I couldn't post it in the board channel. I'll keep trying. Tell a league admin to check my permissions there."

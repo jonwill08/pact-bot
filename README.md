@@ -584,6 +584,11 @@ captains. Only those two can use it, posts say TEST, the site's board stays clos
 `/game-center-test-end` erases the test's posts and bookings. A test can't start once the real board is set up, and the
 real board can't open until the test ends.
 
+**Game password.** Readying up asks for the lobby password, which can be left blank and added later. After a booking, the
+**Game password** button on the post shows it privately to the two booked captains, and only the captain who readied up can
+change it. It is never in a post, a ping, the site or the history, and it is erased once the games are played or released.
+Needs `migrations/010_game_center_password.sql`, applied before the bot update.
+
 **Who counts as a captain.** The person's Discord account must be confirmed by an admin (`links.json` `verified_by_id`) and
 their gamertag must be the captain in `pact_private.team_seasons` for that season. A name match alone is refused, and a
 replaced captain loses access as soon as that row changes.

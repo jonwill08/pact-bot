@@ -98,6 +98,15 @@ async def press(user, where, label):
     return inter
 
 
+async def submit(user, opened, password=""):
+    """Fill in the password form that a press opened."""
+    form, done = opened.modal, Interaction(user)
+    assert isinstance(form, ui.PasswordForm)
+    form.password._value = password
+    await form.on_submit(done)
+    return done
+
+
 class World:
     def __init__(self, uri, db):
         self.uri, self.db, self.off = uri, db, feed()
@@ -132,10 +141,10 @@ class World:
     async def setup(self, on=True, **kw):
         return await self.command("game-center-setup", ADMIN, **{"season": 4, "games_per_pair": 2, "board": self.board, "box_scores": self.scores, "on": on, **kw})
 
-    async def ready(self, team, minutes=90):
+    async def ready(self, team, minutes=90, password=""):
         inter = await self.command("ready", CAP[team], minutes)
         assert labels(inter.view) == ["Yes, we have five"], inter.said
-        return await press(CAP[team], inter, "Yes, we have five")
+        return await submit(CAP[team], await press(CAP[team], inter, "Yes, we have five"), password)
 
     def post(self, n=0):
         return [m for m in self.board.messages.values() if m.embed][n]
@@ -181,7 +190,7 @@ def test_a_doubleheader_from_ready_to_final(cluster):
 
         await press(CAP["Alpha"], post, "Accept 2 games")
         assert text(post) == "Alpha vs Bravo · 2 games confirmed\n0 of 2 results recorded"
-        assert labels(post.view) == ["Post box scores", "Games played", "Release games"]
+        assert labels(post.view) == ["Post box scores", "Game password", "Games played", "Release games"]
         assert post.view.children[0].url == f"https://discord.com/channels/{GUILD}/{SCORES}"
         assert len([m for m in w.board.messages.values() if m.embed]) == 1  # still the same one post
         assert not any("challenged you" in m.content for m in w.board.messages.values())  # the answered ping is cleaned up
@@ -270,7 +279,7 @@ def test_a_missed_edit_is_retried(cluster):
         assert w.post().embed.title == "Alpha is no longer ready"
         w.board.down = True
         out = await w.command("ready", CAP["Bravo"], 60)
-        assert "couldn't post it" in (await press(CAP["Bravo"], out, "Yes, we have five")).said[0]
+        assert "couldn't post it" in (await submit(CAP["Bravo"], await press(CAP["Bravo"], out, "Yes, we have five"))).said[0]
     play(cluster.uri, go)
 
 
@@ -393,14 +402,14 @@ def test_a_test_run_lets_in_only_the_stand_ins_and_leaves_nothing_behind(cluster
 
         for outsider in (CAP["Alpha"], CAP["Bravo"], NOT_CAPTAIN):
             assert "being tested" in (await w.command("ready", outsider, 60)).said[0]
-        await press(me, await w.command("ready", me, 60), "Yes, we have five")
+        await submit(me, await press(me, await w.command("ready", me, 60), "Yes, we have five"), "test pw")
         assert w.post().embed.title.startswith("TEST · Alpha has five")
         assert "being tested" in (await press(CAP["Cedar"], w.post(), "Challenge Alpha")).said[0]
         await press(vee, await press(vee, w.post(), "Challenge Alpha"), "Yes, play both")
         assert w.board.pings[-1][1] == [int(me)]
         w.start()
         await press(me, w.post(), "Accept 2 games")
-        assert w.post().embed.title == "TEST · Alpha vs Bravo · 2 games confirmed" and labels(w.post().view) == ["Games played", "Release games"]
+        assert w.post().embed.title == "TEST · Alpha vs Bravo · 2 games confirmed" and labels(w.post().view) == ["Game password", "Games played", "Release games"]
         await press(vee, w.post(), "Games played")
         assert w.post().embed.title == "TEST · Alpha vs Bravo · Awaiting results" and not w.post().view
         assert "· test" in (await w.command("game-center-status", ADMIN)).said[0]
@@ -418,4 +427,63 @@ def test_a_test_run_lets_in_only_the_stand_ins_and_leaves_nothing_behind(cluster
         assert "already set up for real" in (await start()).said[0]
         assert "No test is running" in (await w.command("game-center-test-end", ADMIN)).said[0]
         assert w.post().embed.title.startswith("Alpha has five")
+    play(cluster.uri, go)
+
+
+def test_only_the_two_booked_captains_see_the_game_password(cluster):
+    async def go(w):
+        secret, newer = "wolf`Den 7", "newer-one-9"
+        stored = "SELECT count(*) FROM pact_private.game_center_ready WHERE password<>''"
+        await w.setup()
+        out = await w.ready("Alpha", password=f"  {secret} ")
+        assert secret not in out.said[0]
+        assert "Keep the game password" in (await w.ready("Alpha", password="x" * 51)).said[0]
+        await w.ready("Alpha", 60)  # listing again with the box left blank keeps it
+        await press(CAP["Bravo"], await press(CAP["Bravo"], w.post(), "Challenge Alpha"), "Yes, play both")
+        done = await press(CAP["Alpha"], w.post(), "Accept 2 games")
+        assert "add it" not in done.said[0] and "Press **Game password** on the post to get in." in w.board.pings[-1][0]
+        w.start()
+
+        guest = await press(CAP["Bravo"], w.post(), "Game password")
+        assert guest.said == [f"Alpha's game password: `` {secret} ``"] and not guest.view
+        for outsider in (CAP["Cedar"], NOT_CAPTAIN, NAME_ONLY):
+            assert secret not in (await press(outsider, w.post(), "Game password")).said[0]
+        host = await press(CAP["Alpha"], w.post(), "Game password")
+        assert secret in host.said[0] and labels(host.view) == ["Change it"]
+        # Someone else's copy of the button can open the form, but not save it.
+        assert "Only Alpha's captain" in (await submit(CAP["Bravo"], await press(CAP["Bravo"], host, "Change it"), "mine now")).said[0]
+        pings = len(w.board.pings)
+        assert "Saved." in (await submit(CAP["Alpha"], await press(CAP["Alpha"], host, "Change it"), newer)).said[0]
+        await submit(CAP["Alpha"], await press(CAP["Alpha"], host, "Change it"), newer)  # no change, no second ping
+        assert [p[1] for p in w.board.pings[pings:]] == [[int(CAP["Bravo"])]] and "changed the game password" in w.board.pings[-1][0]
+        assert newer in (await press(CAP["Bravo"], w.post(), "Game password")).said[0]
+
+        everything = " ".join([text(m) for m in w.board.messages.values() if m.embed] + [p[0] for p in w.board.pings])
+        everything += json.dumps(await scalar(w.db, "SELECT public.game_center_board()")) + str(await scalar(w.db, "SELECT json_agg(e)::text FROM pact_private.game_center_events e"))
+        assert secret not in everything and newer not in everything
+        booked = SimpleNamespace(view=w.post().view)
+        await press(CAP["Bravo"], w.post(), "Games played")
+        assert await scalar(w.db, stored) == 0
+        assert "password is gone" in (await press(CAP["Bravo"], booked, "Game password")).said[0]
+    play(cluster.uri, go)
+
+
+def test_a_password_can_be_added_after_booking_and_goes_when_the_games_do(cluster):
+    async def go(w):
+        stored = "SELECT count(*) FROM pact_private.game_center_ready WHERE password<>''"
+        await w.setup()
+        await w.ready("Alpha", password="one")
+        await press(CAP["Alpha"], w.post(), "Cancel readiness")
+        assert await scalar(w.db, stored) == 0
+        await w.ready("Alpha")
+        post = w.post(1)
+        await press(CAP["Bravo"], await press(CAP["Bravo"], post, "Challenge Alpha"), "Yes, play 1")
+        assert "add it, so Bravo can join" in (await press(CAP["Alpha"], post, "Accept 1 game")).said[0]
+        assert "hasn't added a game password yet" in w.board.pings[-1][0]
+        assert "hasn't added the game password yet" in (await press(CAP["Bravo"], post, "Game password")).said[0]
+        host = await press(CAP["Alpha"], post, "Game password")
+        await submit(CAP["Alpha"], await press(CAP["Alpha"], host, "Add it"), "two")
+        assert "added the game password" in w.board.pings[-1][0] and await scalar(w.db, stored) == 1
+        await w.approve(game(401))
+        assert post.embed.title == "Alpha vs Bravo · Final" and await scalar(w.db, stored) == 0
     play(cluster.uri, go)

@@ -316,6 +316,7 @@ class GameCenter:
         if k["done"] + k["released"] >= k["games"]:
             await db.execute("UPDATE pact_private.game_center_bookings SET status=%s WHERE booking_id=%s", ("complete" if k["done"] else "released", booking_id))
             await db.execute("DELETE FROM pact_private.game_center_live_teams WHERE booking_id=%s", (booking_id,))
+            await self._forget_password(db, booking_id)
         await self._touch_booking(db, booking_id)
 
     async def _touch_booking(self, db, booking_id):
@@ -356,7 +357,7 @@ class GameCenter:
 
     # ---------------- expiry ----------------
     async def _close_ready(self, db, note, where, args, status="expired"):
-        rows = await self._all(db, f"UPDATE pact_private.game_center_ready SET status=%s, closed_note=%s, rev=rev+1 WHERE status='open' AND {where} RETURNING ready_id",
+        rows = await self._all(db, f"UPDATE pact_private.game_center_ready SET status=%s, closed_note=%s, password='', rev=rev+1 WHERE status='open' AND {where} RETURNING ready_id",
                                (status, note, *args))
         await db.execute("UPDATE pact_private.game_center_challenges SET status='closed' WHERE status='open' AND ready_id=ANY(%s)", ([r["ready_id"] for r in rows],))
 
@@ -381,23 +382,24 @@ class GameCenter:
         if not row["n"]:
             raise Refused("Your team has no unbooked regular-season games left.")
 
-    async def ready(self, user_id, minutes: int, official) -> dict:
-        """Open the team's ready post, or give the open one a new end time."""
+    async def ready(self, user_id, minutes: int, official, password="") -> dict:
+        """Open the team's ready post, or give the open one a new end time. A blank password keeps the one already there."""
+        password = self._password(password)
         if minutes not in WINDOWS:
             raise Refused("Pick 30, 60 or 90 minutes.")
 
         async def action(db, s):
             team = await self._captain(db, s["season"], user_id)
             await self._can_play(db, s["season"], team["team_id"])
-            row = await self._one(db, "UPDATE pact_private.game_center_ready SET expires_at=now()+make_interval(mins => %s), rev=rev+1 "
-                                      "WHERE season=%s AND team_id=%s AND status='open' RETURNING *", (minutes, s["season"], team["team_id"]))
+            row = await self._one(db, "UPDATE pact_private.game_center_ready SET expires_at=now()+make_interval(mins => %s), password=coalesce(nullif(%s,''),password), rev=rev+1 "
+                                      "WHERE season=%s AND team_id=%s AND status='open' RETURNING *", (minutes, password, s["season"], team["team_id"]))
             extended = bool(row)
             if extended:
                 await db.execute("UPDATE pact_private.game_center_challenges SET expires_at=least(expires_at,%s) WHERE ready_id=%s AND status='open'", (row["expires_at"], row["ready_id"]))
             else:
-                row = await self._one(db, "INSERT INTO pact_private.game_center_ready(season,team_id,opened_by,expires_at,channel_id) "
-                                          "VALUES (%s,%s,%s,now()+make_interval(mins => %s),%s) RETURNING *",
-                                      (s["season"], team["team_id"], str(user_id), minutes, s["board_channel_id"]))
+                row = await self._one(db, "INSERT INTO pact_private.game_center_ready(season,team_id,opened_by,expires_at,channel_id,password) "
+                                          "VALUES (%s,%s,%s,now()+make_interval(mins => %s),%s,%s) RETURNING *",
+                                      (s["season"], team["team_id"], str(user_id), minutes, s["board_channel_id"], password))
             await self._event(db, s["season"], "ready_extended" if extended else "ready", user_id, row["ready_id"], minutes=minutes)
             return {"ready_id": row["ready_id"], "extended": extended, "expires_at": row["expires_at"], "team": short(team["name"])}
         return await self._run(action, official)
@@ -518,9 +520,10 @@ class GameCenter:
                     await self._notice(db, f"closed:{x['challenge_id']}", x["ready_id"], await self._captain_ids(db, season, x["team_id"]),
                                        f"{taken} just booked another matchup, so your challenge is closed.", x["challenge_id"])
             await self._close_ready(db, f"{guest} booked {plural(c['games'])} with {host}.", "season=%s AND team_id=%s", (season, away), "cancelled")
-            await self._notice(db, f"accepted:{challenge_id}", r["ready_id"], await self._captain_ids(db, season, away), f"{host} accepted. You're booked for {plural(c['games'])}.", challenge_id)
+            await self._notice(db, f"accepted:{challenge_id}", r["ready_id"], await self._captain_ids(db, season, away), f"{host} accepted. You're booked for {plural(c['games'])}. "
+                               + ("Press **Game password** on the post to get in." if r["password"] else f"{host} hasn't added a game password yet. You'll get a ping here when they do."), challenge_id)
             await self._event(db, season, "accepted", user_id, r["ready_id"], k["booking_id"], games=c["games"])
-            return {"booking_id": k["booking_id"], "guest": guest, "games": c["games"]}
+            return {"booking_id": k["booking_id"], "guest": guest, "games": c["games"], "password": bool(r["password"])}
         return await self._run(action, official)
 
     # ---------------- after booking ----------------
@@ -538,6 +541,50 @@ class GameCenter:
             raise Refused("Only the two captains in this matchup can do this.")
         return k, team
 
+    @staticmethod
+    def _password(text) -> str:
+        password = str(text or "").strip()
+        if len(password) > 50:
+            raise Refused("Keep the game password to 50 characters.")
+        return password
+
+    async def _password_for(self, db, user_id, booking_id) -> tuple[dict, dict, bool]:
+        """The matchup's ready post, the other team's captain and whether this person is the one who sets the password."""
+        k, team = await self._my_booking(db, user_id, booking_id)
+        if k["status"] != "confirmed":
+            raise Refused("These games aren't being played anymore, so the password is gone.")
+        r = await self._one(db, "SELECT * FROM pact_private.game_center_ready WHERE ready_id=%s", (k["ready_id"],))
+        other = k["team_b"] if r["team_id"] == k["team_a"] else k["team_a"]
+        return r, {"team_id": other, "name": await self._team(db, k["season"], other), "host": await self._team(db, k["season"], r["team_id"])}, team["team_id"] == r["team_id"]
+
+    async def password(self, user_id, booking_id) -> dict:
+        """The game password, for the two booked captains only."""
+        async def action(db, s):
+            r, guest, mine = await self._password_for(db, user_id, booking_id)
+            return {"password": r["password"], "mine": mine, "host": guest["host"], "guest": guest["name"]}
+        return await self._run(action)
+
+    async def set_password(self, user_id, booking_id, password) -> str:
+        """The captain who posted the ready sets or changes it. The other captain is told to look, never sent the password itself."""
+        async def action(db, s):
+            new = self._password(password)
+            r, guest, mine = await self._password_for(db, user_id, booking_id)
+            if not mine:
+                raise Refused(f"Only {guest['host']}'s captain can set the game password.")
+            if not new:
+                raise Refused("Type the game password.")
+            if new != r["password"]:
+                await db.execute("UPDATE pact_private.game_center_ready SET password=%s WHERE ready_id=%s", (new, r["ready_id"]))
+                await self._event(db, r["season"], "password_set", user_id, r["ready_id"], booking_id)
+                stamp = (await self._one(db, "SELECT max(event_id) AS n FROM pact_private.game_center_events WHERE ready_id=%s", (r["ready_id"],)))["n"]
+                await self._notice(db, f"password:{r['ready_id']}:{stamp}", r["ready_id"], await self._captain_ids(db, r["season"], guest["team_id"]),
+                                   f"{guest['host']} {'changed' if r['password'] else 'added'} the game password. Press **Game password** on the post to see it.")
+            return f"Saved. Only you and {guest['name']}'s captain can see it."
+        return await self._run(action)
+
+    async def _forget_password(self, db, booking_id):
+        await db.execute("UPDATE pact_private.game_center_ready SET password='' WHERE ready_id=(SELECT ready_id FROM pact_private.game_center_bookings WHERE booking_id=%s)", (booking_id,))
+
     async def played(self, user_id, booking_id) -> str:
         """A captain says the games are done. This frees both teams; it never counts as a result."""
         async def action(db, s):
@@ -546,6 +593,7 @@ class GameCenter:
                 raise Refused("This matchup is already marked as played." if k["status"] == "pending" else "This matchup is already closed.")
             await db.execute("UPDATE pact_private.game_center_bookings SET status='pending', played_at=now() WHERE booking_id=%s", (booking_id,))
             await db.execute("DELETE FROM pact_private.game_center_live_teams WHERE booking_id=%s", (booking_id,))
+            await self._forget_password(db, booking_id)
             await self._touch_booking(db, booking_id)
             await self._event(db, k["season"], "played", user_id, k["ready_id"], booking_id)
             return "Marked as played. The results count once an admin approves the box scores. Both teams can ready up again."
@@ -725,6 +773,7 @@ class GameCenter:
                                     "JOIN pact_private.team_seasons t USING (season, team_id) JOIN pact_private.game_center_settings s USING (season) WHERE ready_id=%s", (ready_id,))
             if not r:
                 return None
+            del r["password"]  # nothing that draws the public post ever holds it
             r["team"] = short(r["team"])
             r["opponents"] = [dict(x, name=short(x["name"])) for x in await self._all(
                 db, "SELECT t.name, p.remaining, p.reserved FROM pact_private.game_center_pairs(%s) p JOIN pact_private.team_seasons t "
