@@ -72,6 +72,7 @@ def make_agent():
     ag.save_pending = ok
     ag.load_pending = ok
     ag.system = lambda: "sys"
+    ag.facts = lambda question, speaker=None: ""
     return ag
 
 

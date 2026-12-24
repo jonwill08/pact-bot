@@ -755,10 +755,11 @@ async def refresh_agent_sheet(agent) -> None:
     """Point the bot's previews and its roster, contract and transaction answers at the saved league sheet."""
     from .transactions import _store
     try:
+        agent.league.sheet_expected = True
         sheet = await _store(agent).get(force=True)
         use = getattr(agent.league, "use_sheet", None)
         if use:
-            use(sheet)
+            use(sheet, _store(agent).at)  # a failed read hands back the old sheet, so keep the time it was really read
     except Exception:
         log.exception("couldn't refresh the league sheet; answers may be behind until the next refresh")
 

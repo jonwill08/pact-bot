@@ -204,10 +204,10 @@ class MoveParser:
         try:
             self.calls += 1
             r = await llm.post_with_retry(http, self.cfg, body, "transactions")
-            if r.status_code == 400 and image_urls:
+            if llm.bad_request(r) and image_urls:
                 if await llm.inline_images(http, body["messages"]):
                     r = await llm.post_with_retry(http, self.cfg, body, "transactions")
-                if r.status_code == 400 and llm.swap_images_for_note(body["messages"]):
+                if llm.bad_request(r) and llm.swap_images_for_note(body["messages"]):
                     r = await llm.post_with_retry(http, self.cfg, body, "transactions")
             if r.status_code != 200:
                 log.error("transactions: %s API %s: %s", self.cfg.name, r.status_code, r.text[:500])

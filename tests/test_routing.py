@@ -228,6 +228,25 @@ def test_claude_off_says_so_and_sends_nothing(wire, monkeypatch, env):
     assert asker.enabled  # so approvals and the transactions watcher stay on
 
 
+LIMIT = {"type": "error", "error": {"type": "invalid_request_error", "message": "You have reached your specified API usage limits. "
+                                    "You will regain access on 2027-01-01 at 00:00 UTC."}}
+
+
+@pytest.mark.parametrize("error, words", [(LIMIT, "hit its monthly spend limit"),
+                                          ({"error": {"type": "invalid_request_error", "message": "Your credit balance is too low to access the Anthropic API."}}, "out of credit")])
+def test_a_spend_limit_is_explained_and_not_mistaken_for_a_bad_screenshot(monkeypatch, wire, error, words):
+    sent = []
+
+    def handler(req):
+        sent.append(req)
+        return httpx.Response(400, json=error)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: REAL_CLIENT(transport=httpx.MockTransport(handler), trust_env=False))
+    out = say(make(), Msg("what does this say?", shots=[SHOT]))
+    assert len(out) == 1 and words in out[0] and "HTTPStatusError" not in out[0]
+    run(MoveParser().parse("Team Vee signs Flight", ["https://cdn.example/a.png"]))
+    assert [r.method for r in sent] == ["POST", "POST"] and {r.url.host for r in sent} == {CLAUDE}
+
+
 def test_grok_off_uses_a_stock_line(wire, monkeypatch):
     monkeypatch.setenv("AI_OFF", "grok")
     assert say(make(), Msg("roast me"))[0] in banter.STOCK and wire.sent == []

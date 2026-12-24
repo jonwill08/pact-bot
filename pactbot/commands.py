@@ -162,20 +162,21 @@ def setup(tree: app_commands.CommandTree, league: League, guild: discord.Object,
 
     async def team_autocomplete(_: discord.Interaction, current: str):
         league.maybe_refresh()
-        teams = list(league.season().get("rosters", {}))
+        teams = list(league.season(league.roster_season).get("rosters") or {})
         return [app_commands.Choice(name=t, value=t) for t in teams if current.lower() in t.lower()][:25]
 
     @tree.command(name="roster", description="A team's current roster", guild=guild)
     @app_commands.autocomplete(team=team_autocomplete)
     async def roster(inter: discord.Interaction, team: str):
         league.maybe_refresh()
-        r = league.season().get("rosters", {}).get(team)
+        now = league.season(league.roster_season)
+        r = (now.get("rosters") or {}).get(team)
         if not r:
             await inter.response.send_message(f"No team called **{team}**.", ephemeral=True)
             return
-        cap = league.season().get("captains", {}).get(team)
+        cap = (now.get("captains") or {}).get(team)
         lines = [f"{'👑 ' if p == cap else '• '}{p}" for p in r]
-        await inter.response.send_message(embed=discord.Embed(title=f"{team} · Season {league.current}", description="\n".join(lines), color=ORANGE, url=site or None))
+        await inter.response.send_message(embed=discord.Embed(title=f"{team} · Season {league.roster_season}", description="\n".join(lines), color=ORANGE, url=site or None))
 
     @tree.command(name="site", description="Link to the full stats site", guild=guild)
     async def site_cmd(inter: discord.Interaction):
