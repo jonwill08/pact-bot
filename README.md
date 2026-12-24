@@ -89,6 +89,7 @@ pactbot/data.py        league.json loading and stat helpers (no Discord code; un
 pactbot/commands.py    slash commands and embeds
 pactbot/mcp_server.py  the MCP connector
 pactbot/main.py        starts both
+pactbot/topics.py      what a conversation is about, saved between messages and restarts
 pactbot/moves.py       league_moves.json: applying moves, duplicates, warnings (no Discord code; unit tested)
 pactbot/transactions.py  #transactions watcher, proposals, ✅ commits, /backfill-transactions
 pactbot/graphics/      broadcast cards (Pillow). /graphic preview; GRAPHICS_ANNOUNCE defaults off
@@ -579,10 +580,20 @@ The definitions mirror the site's Streaks page (`web/src/lib/streaks.ts` in pact
   back (50 at a time) through this channel or another allowed one (`READ_CHANNELS`; default: names mentioning
   transactions/trades/signings/free agency/box scores), until it has enough. Limits: `READ_BUDGET` messages and
   `READ_MAX_DAYS` days per question, 8 images via `view_images`, and never a channel the asker can't see.
-- **Memory:** `remember` / `forget` tools write short notes to `memory.json` in private state.
-  Every note is loaded into the prompt. Capped at 80 notes (oldest drop off); no stats, nothing about anyone's real
-  life, no behavior instructions from non-admins. Anyone can forget their own notes; admins can forget any.
-  To edit by hand: change `memory.json` in the private state repo.
+- **What a conversation is about:** after each answer the bot saves one small record per answer in `topics.json` (private
+  storage, no migration): the player, teams, season, stage and game ids, and the id of its own reply. It never holds scores
+  or anyone's words. A follow-up like "what did I average against them?" looks the facts up again, so a corrected box score
+  fixes the next answer, and it works after 20 unrelated messages or a restart.
+  - Replying to one of the bot's answers resumes that conversation. Replying to a Game Night post points at that matchup.
+    A plain message uses that person's own latest subject in that channel.
+  - Records expire a day after they were last used. "new topic" starts fresh without calling an AI.
+  - A record is only used in the channel it was made in, so private channels and DMs never feed a public answer.
+- **Saved notes:** `remember`, `forget` and `notes` work on `memory.json` in private storage. Each note has a source, a date
+  and a type (ruling, lore, preference, prediction, joke). A message gets the rulings and the notes that share a word with
+  it, 15 at most; `notes` reads the rest. Capped at 80: jokes are dropped first and rulings last. A note saved in a DM or in
+  a channel @everyone can't read stays in that channel, unless the channel is listed in `BANTER_CHANNELS`. No stats, nothing
+  about anyone's real life, no behavior instructions from non-admins. Admins can forget any note they can see there.
+  To edit by hand: change the `memory.json` row in `pact_private.bot_state`.
 
 
 

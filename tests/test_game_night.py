@@ -195,6 +195,19 @@ def test_a_preview_then_a_review_for_each_game(cluster):
     play(cluster, go)
 
 
+def test_a_post_can_be_traced_back_to_its_matchup(cluster):
+    async def go(w):
+        await w.book()
+        await w.approve(box(401))
+        preview, review = list(w.city.messages)
+        about = w.desk.night.about
+        assert {k: (await about(preview, CITY))[k] for k in ("season", "game_id")} == {"season": "s4", "game_id": 0}
+        got = await about(review, CITY)
+        assert {got["a"], got["b"]} == {A, B} and got["game_id"] == 401
+        assert await about(12345, CITY) is None and await about(preview, CITY + 1) is None
+    play(cluster, go)
+
+
 def test_both_results_in_one_approval_make_two_reviews(cluster):
     async def go(w):
         await w.book()

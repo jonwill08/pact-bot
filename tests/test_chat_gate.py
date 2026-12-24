@@ -28,6 +28,7 @@ class StubAgent:
             pings=lambda text, skip_ids=None: (text, []),
             flush=AsyncMock(),
         )
+        self.topics = SimpleNamespace(keep=AsyncMock(), clear=AsyncMock())
 
     async def answer(self, msg, history, question, admin=True):
         self.answered.append({"question": question, "admin": admin, "author": msg.author.name})
@@ -89,6 +90,13 @@ def test_non_admin_mention_gets_no_llm_even_when_chat_open(monkeypatch):
     assert asker.agent.answered == []
     assert msg.replies == ["Chat is for league admins only. Use slash commands."]
     assert not any("nigga" in (r or "").lower() or "fuck" in (r or "").lower() for r in msg.replies)
+
+
+def test_a_non_admin_cannot_touch_the_saved_subject(monkeypatch):
+    asker, bot = make_asker(monkeypatch)
+    run(asker.handle(Msg(user("slimemal80", 80), "new topic", [bot])))
+    asker.agent.topics.clear.assert_not_awaited()
+    asker.agent.topics.keep.assert_not_awaited()
 
 
 def test_non_admin_dm_and_reply_are_refused_without_llm(monkeypatch):

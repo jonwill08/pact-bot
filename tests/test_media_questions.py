@@ -913,7 +913,8 @@ def test_chat_tool_runs_from_a_tag_and_adds_no_extra_reply(league, monkeypatch):
              {"stop_reason": "end_turn", "content": [{"type": "text", "text": "done"}]}]
     monkeypatch.setattr(agent, "_call", AsyncMock(side_effect=[SimpleNamespace(json=lambda t=t: t) for t in turns]))
     monkeypatch.setattr("pactbot.channels.reply_chain", AsyncMock(return_value=[]))
-    assert run(agent.answer(SimpleNamespace(author=ADMIN), [], "media questions for Johnny")) == ""
+    msg = SimpleNamespace(id=1, author=ADMIN, guild=None, channel=SimpleNamespace(id=5), reference=None)
+    assert run(agent.answer(msg, [], "media questions for Johnny")) == ""
     assert agent.media.ask_from_chat.call_args.args[1] == {"player": "Johnny"}
 
 

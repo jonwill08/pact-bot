@@ -14,7 +14,7 @@ from datetime import date
 import discord
 import httpx
 
-from . import channels, llm
+from . import channels, llm, topics
 from .data import League
 
 log = logging.getLogger("pactbot.ask")
@@ -210,6 +210,13 @@ class Asker:
         if admin and drop and msg.reference and msg.reference.message_id:
             if await self.agent.drop_pending(msg.reference.message_id, int(drop.group(1)), msg.channel):
                 return
+        fresh = topics.NEW_TOPIC.match(question)
+        if fresh:
+            await self.agent.topics.clear(msg)
+            question = question[fresh.end():].strip()
+            if not question:
+                await msg.reply("New topic. What do you need?", mention_author=False)
+                return
         if date.today() != self.day:
             self.day, self.count, self.per_user = date.today(), 0, {}
         if self.count >= self.daily_cap:
@@ -245,7 +252,9 @@ class Asker:
             elif llm.refused_access(e):
                 text = (f"{self.agent.ai.name} turned down my API key or model ({self.agent.ai.model}), so trying again won't help. "
                         "An admin needs to check the key and the models it's allowed to use.")
+        sent: list[int] = []
         if not text:
+            await self.agent.topics.keep(msg, sent)
             return  # nothing more to say (e.g. a proposal was already posted)
         try:
             text, ids = self.agent.ids.pings(text, skip_ids={msg.author.id})
@@ -256,10 +265,14 @@ class Asker:
                 log.exception("couldn't save who's who")
             for i in range(0, len(text) or 1, 1900):
                 chunk = text[i:i + 1900] or "(no answer)"
-                await msg.reply(chunk, mention_author=False, allowed_mentions=pinged)
+                posted = await msg.reply(chunk, mention_author=False, allowed_mentions=pinged)
+                if posted is not None:
+                    sent.append(posted.id)
         except discord.Forbidden:
             log.warning("No permission to post in #%s (%s). Give the bot's role View Channel, Send Messages "
                         "and Read Message History there.", getattr(msg.channel, "name", "?"), msg.channel.id)
+        finally:
+            await self.agent.topics.keep(msg, sent)
 
 
 def season_champion(s: dict) -> str | None:

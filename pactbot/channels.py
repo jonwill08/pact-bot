@@ -49,6 +49,8 @@ def line(m: discord.Message, me: discord.ClientUser | None, tz, lab=None) -> str
     for u in m.mentions:
         tag = "@PactBot" if me is not None and u == me else f"@{lab(u)}"
         text = text.replace(f"<@{u.id}>", tag).replace(f"<@!{u.id}>", tag)
+    if not text and me is not None and m.author == me:  # its own cards, like a Game Night post
+        text = " ".join(x for e in m.embeds for x in (getattr(e, "title", None), getattr(e, "description", None)) if x)
     text = re.sub(r"\s+", " ", text).strip()
     if len(text) > 500:
         text = text[:500] + "…"

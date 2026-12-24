@@ -486,6 +486,14 @@ class GameNight:
             log.info("a game night post was deleted in Discord")  # leave it deleted
         await self._save(post, error="", **saved)
 
+    async def about(self, message_id, channel_id) -> dict | None:
+        """The matchup behind one of these posts: {season, a, b, game_id}. game_id is 0 for a preview."""
+        async with self._db("read") as db:
+            return await (await db.execute(
+                "SELECT k.season, ta.name AS a, tb.name AS b, p.game_id FROM pact_private.game_night_posts p JOIN pact_private.game_center_bookings k USING (booking_id) "
+                "JOIN pact_private.team_seasons ta ON (ta.season,ta.team_id)=(k.season,k.team_a) JOIN pact_private.team_seasons tb ON (tb.season,tb.team_id)=(k.season,k.team_b) "
+                "WHERE p.message_id=%s AND p.channel_id=%s", (str(message_id), str(channel_id)))).fetchone()
+
     async def test_posts(self) -> list[tuple[str, str]]:
         """A test's posts as (channel id, message id), to delete with it."""
         async with self._db("read") as db:
