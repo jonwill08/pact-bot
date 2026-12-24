@@ -63,6 +63,10 @@ async def run() -> None:
         from . import media as media_questions
         media = media_questions.setup(tree, client, guild, asker, league)
 
+    from . import game_center_ui
+    game_center = game_center_ui.setup(tree, client, guild, asker, league, site)
+    log.info("Game Center %s", "on" if game_center else "off (GAME_CENTER is not 1)")
+
     @client.event
     async def on_message(message: discord.Message):
         if not asker.enabled:
@@ -159,6 +163,8 @@ async def run() -> None:
                 log.warning("media questions not loaded yet; they load on first use")
 
     tasks = [client.start(token), digest_loop(), league_sheet_loop()]
+    if game_center is not None:
+        tasks.append(game_center.loop())
     from .editorial_http import install
     if secret:
         from .mcp_server import build
