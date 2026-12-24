@@ -171,6 +171,15 @@ def test_warnings_flag_rule_problems_without_blocking():
     assert any("over its cap of 12" in x for x in w)
 
 
+def test_four_year_deals_use_the_leagues_first_round_list():
+    raw = {"seasons": {}, "draft": {"picks": {"hunchochan": [3, "Team Jolo"], "SQUIDZONFIRE": [6, "Team Cut"]}}}
+    def warned(player):
+        mv = {"kind": "sign", "team": "Team Mace", "player": player, "years": 4}
+        return any("4-year" in x for x in M.warnings(mv, sample(), raw, TODAY))
+    assert not any(warned(p) for p in M.FIRST_ROUND_PICKS)
+    assert warned("hunchochan") and warned("SQUIDZONFIRE")  # Season 1 round 1, but not on the league's list
+
+
 def test_trades_warn_once_the_playoffs_start():
     trade = {"kind": "trade", "teams": ["Team EJ", "Team Mace"], "pieces": [
         {"player": "Symmph", "from": "Team EJ", "to": "Team Mace"}, {"player": "B_W1llz22", "from": "Team Mace", "to": "Team EJ"}]}
