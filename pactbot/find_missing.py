@@ -381,13 +381,14 @@ class Extractor:
         try:
             self.calls += 1
             r = await llm.post_with_retry(http, self.cfg, body, "find-missing")
-            if r.status_code == 400 and images:
+            if llm.bad_request(r) and images:
                 log.warning("find-missing: %s rejected a batch with images, retrying without them", self.cfg.name)
                 body["messages"][0]["content"] = content[:1]
                 self.calls += 1
                 r = await llm.post_with_retry(http, self.cfg, body, "find-missing")
             if r.status_code != 200:
-                self.errors.append(f"{self.cfg.name} API {r.status_code}")
+                self.errors.append("the Anthropic account hit its spend limit or ran out of credit" if llm.out_of_money(r)
+                                   else f"{self.cfg.name} API {r.status_code}")
                 log.error("find-missing: %s API %s: %s", self.cfg.name, r.status_code, r.text[:500])
                 return None
             data = r.json()

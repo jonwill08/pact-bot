@@ -79,6 +79,23 @@ def _reason(r: httpx.Response, cfg: AIConfig) -> str:
     return re.sub(r"\b(xai|sk)-[\w*.\-]+", "[key]", text)[:500]
 
 
+def out_of_money(r: httpx.Response | None) -> str:
+    """Why the account can't pay for the call: "limit" (a spend limit set in the console), "credit", or "" for any other reply.
+
+    These come back as a 400, the same as a bad request, so they'd otherwise be mistaken for a bad screenshot."""
+    if r is None or r.status_code not in (400, 402, 403, 429):
+        return ""
+    said = r.text.lower()
+    if "api usage limits" in said or "enforced_spend_limit_reached" in said:
+        return "limit"
+    return "credit" if "credit balance is too low" in said or "billing_error" in said else ""
+
+
+def bad_request(r: httpx.Response) -> bool:
+    """A 400 about the request itself, which sending the images another way may fix."""
+    return r.status_code == 400 and not out_of_money(r)
+
+
 def refused_access(e: Exception) -> bool:
     """True when the provider turned down the key or the model, which trying again won't fix."""
     return (isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403, 404)

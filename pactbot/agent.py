@@ -1516,14 +1516,14 @@ class Agent:
         async def post():
             return await llm.post_with_retry(http, self.ai, body, "chat")
         r = await post()
-        if r.status_code == 400:
+        if llm.bad_request(r):
             # Most 400s here are an image the API couldn't fetch or read (expired Discord link, odd format).
             # First download the images ourselves and send them inline; if that still fails, swap them for a note
             # rather than failing the whole question.
             if await llm.inline_images(http, messages):
                 llm.drop_thinking(messages)
                 r = await post()
-            if r.status_code == 400 and llm.swap_images_for_note(messages):
+            if llm.bad_request(r) and llm.swap_images_for_note(messages):
                 llm.drop_thinking(messages)
                 r = await post()
         r.raise_for_status()

@@ -236,7 +236,13 @@ class Asker:
         except Exception as e:  # keep the bot alive on any API problem
             log.exception("%s API call failed", self.agent.ai.name)
             text = f"I can't answer that right now ({type(e).__name__} from {self.agent.ai.name}). Slash commands still work. Try again in a minute."
-            if llm.refused_access(e):
+            broke = llm.out_of_money(getattr(e, "response", None))
+            if broke == "limit":
+                text = ("I can't answer league questions: the Anthropic account hit its monthly spend limit. Trying again won't help until "
+                        "someone raises it at <https://platform.claude.com/settings/spend-limits>. Slash commands and approvals still work.")
+            elif broke:
+                text = "I can't answer league questions: the Anthropic account is out of credit. Slash commands and approvals still work."
+            elif llm.refused_access(e):
                 text = (f"{self.agent.ai.name} turned down my API key or model ({self.agent.ai.model}), so trying again won't help. "
                         "An admin needs to check the key and the models it's allowed to use.")
         if not text:

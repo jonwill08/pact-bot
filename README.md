@@ -155,7 +155,8 @@ said straight. The AI columns and press questions are stricter: no slurs, no pro
 (`pactbot/journalists.py`, `pactbot/media.py`).
 
 **Calls** (`pactbot/llm.py`). At startup the bot asks Anthropic whether the key can use the model and logs the answer;
-nothing is generated or billed. Rate limits, overloads and 5xx errors are retried twice. If Claude can't fetch a
+nothing is generated or billed. That can't see a spend limit: if the Anthropic account hits its own monthly limit or runs out of credit,
+the bot says so in chat, and raising it at platform.claude.com/settings/spend-limits fixes it without a redeploy. Rate limits, overloads and 5xx errors are retried twice. If Claude can't fetch a
 screenshot link, the bot downloads the image itself and sends it inline; if that fails too, the image is replaced with a
 note so the question still gets answered. Each call logs its job, model, result, tools, time and tokens, never the
 messages. The daily caps (`MAX_DAILY_CALLS`, `PER_USER_DAILY`) count jokes too.
