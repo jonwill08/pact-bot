@@ -212,7 +212,7 @@ How it works:
    sheets and box scores. Anything it can't match is shown with ❓.
 4. The bot replies to the post with a short proposal ("Mace signs GGucci187, reserve, 1 yr") plus ⚠️ warnings: over the
    token cap, player option or 4-year deal for a player with no award (or first-round pick
-   for 4 years), no-trade clause on a traded player, a new player signed during the season without a reserve deal, reserve / guaranteed-starter /
+   for 4 years), no-trade clause on a traded player, a new player signed during the season without a reserve deal, a trade after the playoffs start, reserve / guaranteed-starter /
    NTC / roster-size limits, the player still under contract elsewhere, and possible duplicates of a move
    already in `league_moves.json`. Warnings never block.
 5. An admin (ALLOWED_USERNAMES / ALLOWED_USER_IDS) reacts ✅ to save or ❌ to discard. To fix it first, an admin

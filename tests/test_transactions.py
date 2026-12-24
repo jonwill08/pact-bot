@@ -171,6 +171,16 @@ def test_warnings_flag_rule_problems_without_blocking():
     assert any("over its cap of 12" in x for x in w)
 
 
+def test_trades_warn_once_the_playoffs_start():
+    trade = {"kind": "trade", "teams": ["Team EJ", "Team Mace"], "pieces": [
+        {"player": "Symmph", "from": "Team EJ", "to": "Team Mace"}, {"player": "B_W1llz22", "from": "Team Mace", "to": "Team EJ"}]}
+    for status, games, warned in (("in progress", [{"playoff": False}], False),
+                                  ("in progress", [{"playoff": False}, {"playoff": True}], True),
+                                  ("final", [{"playoff": True}], False), ("not started", [], False)):
+        raw = {**LEAGUE_RAW, "recording_season": "3", "seasons": {"3": {**LEAGUE_RAW["seasons"]["3"], "status": status, "games": games}}}
+        assert any("trade deadline" in x for x in M.warnings(trade, sample(), raw, TODAY)) == warned, (status, games)
+
+
 def test_unknown_names_are_marked_uncertain():
     m = sample()
     mv = M.canon_move({"kind": "sign", "team": "Team Nobody", "player": "Bljr4", "years": 1}, m, M.known_gamertags(m, LEAGUE_RAW))
