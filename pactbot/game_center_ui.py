@@ -49,6 +49,14 @@ def result_line(k: dict, g: dict, link: str | None) -> str:
 
 
 def post_embed(v: dict, box_link=lambda game_id: None) -> discord.Embed:
+    embed = _embed(v, box_link)
+    if v["testing"]:
+        embed.title = f"TEST · {embed.title}"
+        embed.set_footer(text="This is a test. No real games are booked.")
+    return embed
+
+
+def _embed(v: dict, box_link) -> discord.Embed:
     k = v["booking"]
     if k:
         total, done = k["games"] - k["released"], len(k["results"])
@@ -109,12 +117,12 @@ def post_view(v: dict, guild_id: int) -> discord.ui.View | None:
     if k:
         if k["status"] not in ("confirmed", "pending"):
             return None
-        items = [discord.ui.Button(label="Post box scores", url=f"https://discord.com/channels/{guild_id}/{v['results_channel_id']}")]
+        items = [] if v["testing"] else [discord.ui.Button(label="Post box scores", url=f"https://discord.com/channels/{guild_id}/{v['results_channel_id']}")]
         if k["status"] == "confirmed":
             items.append(GameButton("played", k["booking_id"], "Games played"))
             if not k["review_note"]:
                 items.append(GameButton("release", k["booking_id"], "Release games"))
-        return buttons(*items)
+        return buttons(*items) if items else None
     if v["status"] != "open":
         return None
     waiting = [c for c in v["challenges"] if c["status"] == "open"]
@@ -247,6 +255,8 @@ class Desk:
 
     async def _draw(self, ready_id) -> None:
         v = await self.gc.view(ready_id)
+        if not v:
+            return  # a test that has just ended
         ch = await self.channel(v["channel_id"])
         look = {"embed": post_embed(v, self.box_link(v["season"])), "view": post_view(v, self.guild_id), "allowed_mentions": QUIET}
         mid = v["message_id"]
@@ -286,12 +296,28 @@ class Desk:
         self.league.maybe_refresh()
         for ready_id in list(self.unlinked):
             v = await self.gc.view(ready_id)
+            if not v:
+                self.unlinked.discard(ready_id)
+                continue
             links = self.box_link(v["season"])
             if all(links(g["game_id"]) for g in v["booking"]["results"]):
                 try:
                     await self._draw(ready_id)
                 except discord.HTTPException as e:
                     log.warning("game center post not updated: %s", e)
+
+    async def end_test(self) -> str:
+        async with self.post_lock:  # so no post goes up while the test is being erased
+            kept = 0
+            for channel_id, message_id in await self.gc.end_test():
+                try:
+                    await (await self.channel(channel_id)).get_partial_message(int(message_id)).delete()
+                except discord.NotFound:
+                    pass
+                except discord.HTTPException as e:
+                    log.warning("game center test post not deleted: %s", e)
+                    kept += 1
+        return "The test is over. Its posts and bookings are gone." + (f" I couldn't delete {kept} of my messages in the channel, so please delete those yourself." if kept else "")
 
     async def loop(self) -> None:
         await self.client.wait_until_ready()
@@ -380,6 +406,44 @@ def setup(tree: app_commands.CommandTree, client: discord.Client, guild: discord
                     + (("It's on. " + problem) if on else "It's off.")).strip()
         await desk.answer(inter, work())
 
+    async def team_choices(inter: discord.Interaction, current: str):
+        if not asker.ok(inter.user):
+            return []
+        try:
+            return [app_commands.Choice(name=t, value=t) for t in await desk.gc.teams() if current.lower() in t.lower()][:25]
+        except StateError:
+            return []
+
+    @tree.command(name="game-center-test", description="Try Game Center with two people standing in as captains (admin)", guild=guild)
+    @app_commands.describe(channel="Where the test posts go", team_1="First team", captain_1="Who plays that team's captain", team_2="Second team",
+                           captain_2="Who plays that team's captain", games_per_pair="Games each pair plays (2 if you leave it out)")
+    @app_commands.autocomplete(team_1=team_choices, team_2=team_choices)
+    async def test(inter: discord.Interaction, channel: discord.TextChannel, team_1: str, captain_1: discord.Member, team_2: str, captain_2: discord.Member,
+                   games_per_pair: app_commands.Range[int, 1, 6] = 2):
+        if not await admin_only(inter):
+            return
+
+        async def work():
+            lacks = missing_permissions(channel.permissions_for(inter.guild.me))
+            if lacks:
+                raise Refused(f"I can't post in {channel.mention} yet. In that channel's permissions, give PactBot: {', '.join(lacks)}. Nothing changed.")
+            if team_1.strip().lower() == team_2.strip().lower() or captain_1.id == captain_2.id:
+                raise Refused("A test needs two different teams and two different people.")
+            off = await desk.official()
+            if not off:
+                raise Refused("I can't read the approved games right now. Try again in a minute.")
+            a, b = await desk.gc.start_test(inter.user.id, season=off.season, games_per_pair=games_per_pair, channel_id=channel.id,
+                                            board_url=f"https://discord.com/channels/{guild.id}/{channel.id}", captains={team_1: captain_1.id, team_2: captain_2.id})
+            problem = await desk.gc.sync(off)
+            return (f"The test is on in {channel.mention}. {captain_1.mention} is {a}'s captain and {captain_2.mention} is {b}'s, for the test only. "
+                    f"Either of you can type /ready. Nobody else can use it. End it with /game-center-test-end. {problem}").strip()
+        await desk.answer(inter, work())
+
+    @tree.command(name="game-center-test-end", description="End the Game Center test and clear its posts and bookings (admin)", guild=guild)
+    async def test_end(inter: discord.Interaction):
+        if await admin_only(inter):
+            await desk.answer(inter, desk.end_test())
+
     @tree.command(name="game-center-status", description="Open bookings and anything that needs a check (admin)", guild=guild)
     async def status(inter: discord.Interaction):
         if not await admin_only(inter):
@@ -390,7 +454,7 @@ def setup(tree: app_commands.CommandTree, client: discord.Client, guild: discord
             s = st["settings"]
             if not s:
                 return "Game Center hasn't been set up. Use /game-center-setup."
-            lines = [f"{s['season'].upper()} · {plural(s['games_per_pair'])} per pair · {'on' if s['enabled'] else 'off'}" + (f" · ⚠️ {s['problem']}" if s["problem"] else "")]
+            lines = [f"{s['season'].upper()} · {plural(s['games_per_pair'])} per pair · {'test' if s['testing'] else 'on' if s['enabled'] else 'off'}" + (f" · ⚠️ {s['problem']}" if s["problem"] else "")]
             for k in st["bookings"]:
                 lines.append(f"**{k['a']} vs {k['b']}** · {k['done']} of {k['games'] - k['released']} recorded · {k['status']} · `{k['booking_id']}`"
                              + (f"\n⚠️ {k['review_note']}" if k["review_note"] else ""))

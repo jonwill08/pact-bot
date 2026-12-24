@@ -145,7 +145,15 @@ class GameCenter:
 
     # ---------------- who is a captain ----------------
     async def _captain(self, db, season, user_id) -> dict:
-        """The team this Discord account captains this season. Needs an admin-confirmed account link."""
+        """The team this Discord account captains this season. Needs an admin-confirmed account link.
+
+        During a test it's the team an admin picked for them, and nobody else gets in, real captains included."""
+        if await self._testing(db, season):
+            row = await self._one(db, "SELECT team_id, t.name FROM pact_private.game_center_testers JOIN pact_private.team_seasons t USING (season, team_id) "
+                                      "WHERE season=%s AND discord_id=%s", (season, str(user_id)))
+            if not row:
+                raise Refused("Game Center is being tested right now, so only the people in the test can use it.")
+            return row
         tag = (await self._one(db, "SELECT pact_private.my_pact_account_gamertag(%s) AS tag", (str(user_id),)))["tag"]
         if not tag:
             where = f" at {self.site}#my-pact" if self.site else ""
@@ -159,11 +167,16 @@ class GameCenter:
 
     async def _captain_ids(self, db, season, team_id) -> list[str]:
         """Confirmed Discord accounts of the team's current captain, for pings."""
+        if await self._testing(db, season):
+            return [r["discord_id"] for r in await self._all(db, "SELECT discord_id FROM pact_private.game_center_testers WHERE season=%s AND team_id=%s", (season, team_id))]
         return [r["id"] for r in await self._all(
             db, "SELECT e.key AS id FROM pact_private.team_seasons t JOIN pact_private.players p ON p.player_id = t.captain_player_id "
                 "JOIN pact_private.bot_state b ON b.name = 'links.json' "
                 "CROSS JOIN LATERAL jsonb_each_text(coalesce(b.payload->'verified_by_id','{}'::jsonb)) e "
                 "WHERE t.season=%s AND t.team_id=%s AND e.value = p.gamertag AND b.payload->'by_id'->>e.key = e.value", (season, team_id))]
+
+    async def _testing(self, db, season) -> bool:
+        return bool(await self._one(db, "SELECT 1 FROM pact_private.game_center_settings WHERE season=%s AND testing", (season,)))
 
     async def _team(self, db, season, team_id) -> str:
         return short((await self._one(db, "SELECT name FROM pact_private.team_seasons WHERE season=%s AND team_id=%s", (season, team_id)))["name"])
@@ -574,6 +587,8 @@ class GameCenter:
             await db.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
             if not await self._one(db, "SELECT 1 FROM pact_private.seasons WHERE season=%s AND published", (season,)):
                 raise Refused(f"{season.upper()} isn't set up in the league database.")
+            if await self._one(db, "SELECT 1 FROM pact_private.game_center_settings WHERE testing"):
+                raise Refused("A test is running. End it with /game-center-test-end first. That clears the test posts and bookings.")
             await db.execute("UPDATE pact_private.game_center_settings SET enabled=false WHERE enabled AND season<>%s", (season,))
             await db.execute(
                 "INSERT INTO pact_private.game_center_settings(season,games_per_pair,deadline,board_channel_id,results_channel_id,board_url,enabled,updated_by) "
@@ -583,6 +598,53 @@ class GameCenter:
                 (season, games_per_pair, deadline, str(board_channel_id), str(results_channel_id), board_url, enabled, str(admin)))
             await self._close_ready(db, "Game Center was turned off.", "NOT EXISTS (SELECT 1 FROM pact_private.game_center_settings s WHERE s.enabled AND s.season=game_center_ready.season)", ())
             await self._event(db, season, "settings", admin, games_per_pair=games_per_pair, enabled=enabled)
+
+    async def teams(self) -> list[str]:
+        """Team names in the newest season, for picking from a list."""
+        async with self._db("read") as db:
+            return [short(r["name"]) for r in await self._all(db, "SELECT name FROM pact_private.team_seasons WHERE season=(SELECT season FROM pact_private.seasons WHERE published "
+                                                                  "ORDER BY length(season) DESC, season DESC LIMIT 1) ORDER BY name")]
+
+    async def start_test(self, admin, *, season, games_per_pair, channel_id, board_url, captains: dict[str, object]) -> list[str]:
+        """Open the board for `captains` ({team name: Discord id}) only. Running it again replaces the test."""
+        async with self._db() as db:
+            await db.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
+            if not await self._one(db, "SELECT 1 FROM pact_private.seasons WHERE season=%s AND published", (season,)):
+                raise Refused(f"{season.upper()} isn't set up in the league database.")
+            if await self._one(db, "SELECT 1 FROM pact_private.game_center_settings WHERE NOT testing"):
+                raise Refused("Game Center is already set up for real, so a test can't run on top of it.")
+            if await self._one(db, "SELECT 1 FROM pact_private.game_center_settings"):
+                raise Refused("A test is already running. End it with /game-center-test-end first.")
+            names = {short(r["name"]).lower(): r for r in await self._all(db, "SELECT team_id, name FROM pact_private.team_seasons WHERE season=%s", (season,))}
+            picked = [(names.get(short(t.strip()).lower()), t, str(who)) for t, who in captains.items()]
+            for row, t, _ in picked:
+                if not row:
+                    raise Refused(f"I don't know a team called {t}. Pick one from the list.")
+            if len({r["team_id"] for r, _, _ in picked}) < 2 or len({who for *_, who in picked}) < 2:
+                raise Refused("A test needs two different teams and two different people.")
+            await db.execute("INSERT INTO pact_private.game_center_settings(season,games_per_pair,board_channel_id,results_channel_id,board_url,enabled,testing,updated_by) "
+                             "VALUES (%s,%s,%s,%s,%s,true,true,%s)", (season, games_per_pair, str(channel_id), str(channel_id), board_url, str(admin)))
+            for row, _, who in picked:
+                await db.execute("INSERT INTO pact_private.game_center_testers(season,team_id,discord_id) VALUES (%s,%s,%s)", (season, row["team_id"], who))
+            return [short(r["name"]) for r, *_ in picked]
+
+    async def end_test(self) -> list[tuple[str, str]]:
+        """Erase everything the test made. Returns its Discord messages as (channel id, message id), to delete.
+
+        Only a test can be erased: a real board's bookings and history have no way through here."""
+        async with self._db() as db:
+            await db.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
+            s = await self._one(db, "SELECT season FROM pact_private.game_center_settings WHERE testing")
+            if not s:
+                raise Refused("No test is running.")
+            season = s["season"]
+            posts = await self._all(db, "SELECT channel_id, message_id FROM pact_private.game_center_ready WHERE season=%s AND message_id IS NOT NULL "
+                                        "UNION ALL SELECT r.channel_id, n.message_id FROM pact_private.game_center_notices n JOIN pact_private.game_center_ready r USING (ready_id) "
+                                        "WHERE r.season=%s AND n.message_id IS NOT NULL AND n.removed_at IS NULL", (season, season))
+            await db.execute("DELETE FROM pact_private.game_center_notices WHERE ready_id IN (SELECT ready_id FROM pact_private.game_center_ready WHERE season=%s)", (season,))
+            for table in ("games", "live_teams", "bookings", "challenges", "ready", "events", "testers", "settings"):
+                await db.execute(f"DELETE FROM pact_private.game_center_{table} WHERE season=%s", (season,))
+            return [(p["channel_id"], p["message_id"]) for p in posts]
 
     async def status(self) -> dict:
         async with self._db("read") as db:
@@ -659,7 +721,7 @@ class GameCenter:
     async def view(self, ready_id) -> dict | None:
         """Everything one post shows."""
         async with self._db("read") as db:
-            r = await self._one(db, "SELECT r.*, t.name AS team, s.results_channel_id, s.board_url FROM pact_private.game_center_ready r "
+            r = await self._one(db, "SELECT r.*, t.name AS team, s.results_channel_id, s.board_url, s.testing FROM pact_private.game_center_ready r "
                                     "JOIN pact_private.team_seasons t USING (season, team_id) JOIN pact_private.game_center_settings s USING (season) WHERE ready_id=%s", (ready_id,))
             if not r:
                 return None

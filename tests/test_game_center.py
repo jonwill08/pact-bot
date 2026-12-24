@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 UP = (ROOT / "migrations/009_game_center.sql").read_text()
 DOWN = (ROOT / "migrations/009_game_center_rollback.sql").read_text()
 TEAMS = ["Alpha", "Bravo", "Cedar", "Delta"]
-CAP = {t: str(900 + i) for i, t in enumerate(TEAMS)}  # synthetic Discord accounts
+CAP = {t: str(900_000_000_000_000_000 + i) for i, t in enumerate(TEAMS)}  # synthetic Discord accounts, long enough that a timestamp can't contain one
 NOT_CAPTAIN, NAME_ONLY = "950", "951"
 SITE = "https://example.com/"
 

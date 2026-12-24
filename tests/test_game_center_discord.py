@@ -366,3 +366,56 @@ def test_a_storage_failure_changes_nothing_and_says_so():
         await desk.answer(inter, desk.gc.cancel(1, "x"))
         assert inter.said == [ui.DOWN]
     asyncio.run(go())
+
+
+def test_a_test_run_lets_in_only_the_stand_ins_and_leaves_nothing_behind(cluster):
+    async def go(w):
+        async def rows():
+            names = [r[0] for r in await (await w.db.execute("SELECT relname FROM pg_class WHERE relkind='r' AND relname LIKE 'game_center_%'")).fetchall()]
+            assert len(names) == 9
+            return sum([await scalar(w.db, f"SELECT count(*) FROM pact_private.{n}") for n in names])
+        captains = "SELECT json_agg(t ORDER BY team_id)::text FROM pact_private.team_seasons t"
+        real = await scalar(w.db, captains)
+        me, vee = "970", "971"  # neither is a real captain or has a confirmed link
+        person = lambda i: SimpleNamespace(id=int(i), mention=f"<@{i}>")
+        start = lambda user=ADMIN, **kw: w.command("game-center-test", user, **{"channel": w.board, "team_1": "Alpha", "captain_1": person(me), "team_2": "bravo", "captain_2": person(vee), **kw})
+
+        assert (await start(user=CAP["Alpha"])).said == ["League admins only."]
+        assert "two different" in (await start(captain_2=person(me))).said[0]
+        assert "two different" in (await start(team_2=" ALPHA")).said[0]
+        assert "don't know a team called Nope" in (await start(team_2="Nope")).said[0]
+        assert "No test is running" in (await w.command("game-center-test-end", ADMIN)).said[0]
+        assert await rows() == 0
+        assert "The test is on" in (await start()).said[0]
+        assert "already running" in (await start()).said[0]
+        assert "test is running" in (await w.setup()).said[0]
+        assert set(await scalar(w.db, "SELECT public.game_center_board()")) == {"schema_version", "server_time", "enabled"}
+
+        for outsider in (CAP["Alpha"], CAP["Bravo"], NOT_CAPTAIN):
+            assert "being tested" in (await w.command("ready", outsider, 60)).said[0]
+        await press(me, await w.command("ready", me, 60), "Yes, we have five")
+        assert w.post().embed.title.startswith("TEST · Alpha has five")
+        assert "being tested" in (await press(CAP["Cedar"], w.post(), "Challenge Alpha")).said[0]
+        await press(vee, await press(vee, w.post(), "Challenge Alpha"), "Yes, play both")
+        assert w.board.pings[-1][1] == [int(me)]
+        w.start()
+        await press(me, w.post(), "Accept 2 games")
+        assert w.post().embed.title == "TEST · Alpha vs Bravo · 2 games confirmed" and labels(w.post().view) == ["Games played", "Release games"]
+        await press(vee, w.post(), "Games played")
+        assert w.post().embed.title == "TEST · Alpha vs Bravo · Awaiting results" and not w.post().view
+        assert "· test" in (await w.command("game-center-status", ADMIN)).said[0]
+
+        old = w.post()
+        assert (await w.command("game-center-test-end", ADMIN)).said == ["The test is over. Its posts and bookings are gone."]
+        assert w.board.messages == {} and await rows() == 0
+        await w.desk.tick(force=True)
+        assert w.board.messages == {} and old.embed
+        assert await scalar(w.db, captains) == real
+
+        assert "It's on." in (await w.setup()).said[0]
+        await w.ready("Alpha")
+        assert not w.post().embed.title.startswith("TEST")
+        assert "already set up for real" in (await start()).said[0]
+        assert "No test is running" in (await w.command("game-center-test-end", ADMIN)).said[0]
+        assert w.post().embed.title.startswith("Alpha has five")
+    play(cluster.uri, go)

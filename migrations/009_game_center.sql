@@ -26,6 +26,8 @@ CREATE TABLE pact_private.game_center_settings (
     results_channel_id text NOT NULL,
     board_url text NOT NULL CHECK (board_url LIKE 'https://discord.com/channels/%'),
     enabled boolean NOT NULL DEFAULT false,
+    -- A test uses game_center_testers instead of the real captains, stays off the public board, and is erased when it ends.
+    testing boolean NOT NULL DEFAULT false,
     -- Why booking is unavailable ('' = it is available), and when approved games were last read.
     problem text NOT NULL DEFAULT 'not_checked',
     games_read_at timestamptz,
@@ -33,6 +35,16 @@ CREATE TABLE pact_private.game_center_settings (
     updated_by text NOT NULL
 );
 CREATE UNIQUE INDEX game_center_one_enabled ON pact_private.game_center_settings (enabled) WHERE enabled;
+
+-- Who stands in for each team's captain during a test. The real captains in team_seasons are never changed.
+CREATE TABLE pact_private.game_center_testers (
+    season text NOT NULL REFERENCES pact_private.game_center_settings (season) ON DELETE CASCADE,
+    team_id text NOT NULL,
+    discord_id text NOT NULL,
+    PRIMARY KEY (season, team_id),
+    UNIQUE (season, discord_id),
+    FOREIGN KEY (season, team_id) REFERENCES pact_private.team_seasons (season, team_id)
+);
 
 CREATE TABLE pact_private.game_center_ready (
     ready_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -179,7 +191,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-    WITH s AS (SELECT * FROM pact_private.game_center_settings WHERE enabled),
+    WITH s AS (SELECT * FROM pact_private.game_center_settings WHERE enabled AND NOT testing),
     b AS (
         SELECT k.status, k.confirmed_at, jsonb_build_object(
             'teams', jsonb_build_array(ta.name, tb.name),
@@ -221,14 +233,14 @@ DECLARE
     role_name text;
     item text;
 BEGIN
-    FOREACH item IN ARRAY ARRAY['settings', 'ready', 'challenges', 'bookings', 'live_teams', 'games', 'notices', 'events'] LOOP
+    FOREACH item IN ARRAY ARRAY['settings', 'testers', 'ready', 'challenges', 'bookings', 'live_teams', 'games', 'notices', 'events'] LOOP
         EXECUTE format('REVOKE ALL ON pact_private.%I FROM PUBLIC', 'game_center_' || item);
     END LOOP;
     REVOKE ALL ON FUNCTION pact_private.game_center_pairs(text) FROM PUBLIC;
     REVOKE ALL ON FUNCTION public.game_center_board() FROM PUBLIC;
     FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated', 'service_role'] LOOP
         IF EXISTS (SELECT FROM pg_roles WHERE rolname = role_name) THEN
-            FOREACH item IN ARRAY ARRAY['settings', 'ready', 'challenges', 'bookings', 'live_teams', 'games', 'notices', 'events'] LOOP
+            FOREACH item IN ARRAY ARRAY['settings', 'testers', 'ready', 'challenges', 'bookings', 'live_teams', 'games', 'notices', 'events'] LOOP
                 EXECUTE format('REVOKE ALL ON pact_private.%I FROM %I', 'game_center_' || item, role_name);
             END LOOP;
             EXECUTE format('REVOKE ALL ON SEQUENCE pact_private.game_center_events_event_id_seq FROM %I', role_name);

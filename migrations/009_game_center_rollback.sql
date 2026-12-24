@@ -10,5 +10,6 @@ DROP TABLE IF EXISTS pact_private.game_center_live_teams;
 DROP TABLE IF EXISTS pact_private.game_center_bookings;
 DROP TABLE IF EXISTS pact_private.game_center_challenges;
 DROP TABLE IF EXISTS pact_private.game_center_ready;
+DROP TABLE IF EXISTS pact_private.game_center_testers;
 DROP TABLE IF EXISTS pact_private.game_center_settings;
 COMMIT;

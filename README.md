@@ -579,6 +579,11 @@ writer. The site reads `public.game_center_board()`, which returns team names, t
 4. Run `/game-center-setup` with the season, games per pair, board channel, box score channel, and `on: True`.
 5. In pact-stats, set `VITE_PACT_GAME_CENTER=1` in `web/.env.production` to show Games > Game Center.
 
+**Trying it first.** After steps 1 to 3, `/game-center-test` picks a channel, two teams and two people to stand in as their
+captains. Only those two can use it, posts say TEST, the site's board stays closed, and the real captains don't change.
+`/game-center-test-end` erases the test's posts and bookings. A test can't start once the real board is set up, and the
+real board can't open until the test ends.
+
 **Who counts as a captain.** The person's Discord account must be confirmed by an admin (`links.json` `verified_by_id`) and
 their gamertag must be the captain in `pact_private.team_seasons` for that season. A name match alone is refused, and a
 replaced captain loses access as soon as that row changes.
