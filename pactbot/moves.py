@@ -222,9 +222,13 @@ def award_winners(league_raw: dict | None) -> set[str]:
     return out
 
 
-def first_rounders(league_raw: dict | None) -> set[str]:
-    picks = ((league_raw or {}).get("draft") or {}).get("picks") or {}
-    return {norm(k) for k, v in picks.items() if isinstance(v, list) and v and isinstance(v[0], int) and v[0] <= 6}
+# The league's first-round picks, who can sign for 4 years without an award (Jon's list, Dec 24).
+# This isn't the first round of the Season 1 draft in league.json: that has other names and misses later seasons.
+FIRST_ROUND_PICKS = ("BLACKMIGO141", "IvFlight", "Symmph", "jolo117", "vNard0_", "omgimsobricked", "Julian Stephens Jr", "rkwilli35_")
+
+
+def first_rounders() -> set[str]:
+    return {norm(p) for p in FIRST_ROUND_PICKS}
 
 
 # ---------------------------------------------------------------- dates
@@ -501,7 +505,7 @@ def warnings(mv: dict, m: dict, league_raw: dict | None = None, today: dt.date |
     dup = duplicate_of(mv, m, today)
     if dup:
         out.append(f"Possible duplicate: {dup}")
-    winners, firsts, played = award_winners(league_raw), first_rounders(league_raw), box_score_players(league_raw)
+    winners, firsts, played = award_winners(league_raw), first_rounders(), box_score_players(league_raw)
     p = mv.get("player")
     if k == "release" and p and mv.get("team") and team_obj(m, mv["team"]) and not find_active(m, p, mv["team"]):
         if not any(same_player(r, p) for r in team_obj(m, mv["team"]).get("rows", [])):
