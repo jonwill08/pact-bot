@@ -149,6 +149,10 @@ def test_warnings_flag_rule_problems_without_blocking():
         assert any("reserve" in x for x in M.warnings(sign, m, raw, TODAY)) == warned, status
         assert not any("reserve" in x for x in M.warnings({**sign, "reserve": True}, m, raw, TODAY))
         assert not any("reserve" in x for x in M.warnings({**sign, "player": "GGucci187"}, m, raw, TODAY))
+        held = sample()
+        rows_of(held, "Team Vee").append(["Res", "J007_XL", "1 yr · reserve", "1 yr", "ok", ""])
+        again = {"kind": "contract_change", "team": "Team Vee", "player": "J007_XL", "change": "re-sign", "years": 1}
+        assert any("can't be re-signed" in x for x in M.warnings(again, held, raw, TODAY)) == warned, status
     w = M.warnings({"kind": "sign", "team": "Team Vee", "player": "GGucci187", "years": 1, "option": "player"}, m, LEAGUE_RAW, TODAY)
     assert any("award winners" in x for x in w)
     w = M.warnings({"kind": "sign", "team": "Team Mace", "player": "GGucci187", "years": 3, "reserve": True}, m, LEAGUE_RAW, TODAY)
