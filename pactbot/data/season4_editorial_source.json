@@ -1174,8 +1174,8 @@
           "IIHARRYII",
           "2 yrs",
           "2 yrs",
-          "warn",
-          "His Season 3 deal was a reserve contract, and reserves go to free agency and can't be re-signed. Needs an admin call on whether this counts as a new free-agent signing."
+          "ok",
+          "New deal signed in the offseason, after a Season 3 reserve contract. Reserves can't be re-signed during the season, but this is allowed."
         ],
         [
           "Evan",
@@ -1198,8 +1198,8 @@
           "GGucci187",
           "2 yrs \u00b7 signed Dec 17",
           "2 yrs",
-          "warn",
-          "Mace extended him 2 years on Dec 16, left him off its Season 4 repost (he then showed up in the Free Agents role), and signed him to 2 years again today. This sheet counts the 2 years once. An admin should say which deal stands."
+          "ok",
+          "Mace extended him 2 years on Dec 16, left him off its Season 4 repost (he then showed up in the Free Agents role), and signed him to 2 years again today. This sheet counts the 2 years once, which is right: it's a 2-year deal either way."
         ]
       ],
       "fix": "8 of 12 tokens used, 4 left. GGucci187 (posted as Baron Davis, 2 yrs) was on the 10:39 post and is off this one, though Mace extended him 2 years on Dec 16. If Mace released him, that release isn't in the transaction log yet. Ju1ce isn't listed (his 1-year reserve deal ended). Mace says 1 roster spot is left with five players, within the 6-player limit. Dec 17 free agency: signed GGucci187 (2 yrs). Now 10 of 12 tokens and 6 players."
@@ -1346,8 +1346,8 @@
           "JohnnyNoHands",
           "3 yrs (2 left)",
           "2 yrs",
-          "warn",
-          "Assuming deathreaux is JohnnyNoHands: he's the only other 3-year deal on the Season 3 sheet, and 3 years with 2 left matches. Season 3 MVP and Finals MVP."
+          "ok",
+          "deathreaux is JohnnyNoHands on Discord. Season 3 deal with the finished year off. Season 3 MVP and Finals MVP."
         ],
         [
           "Bljr4",
