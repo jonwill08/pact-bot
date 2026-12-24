@@ -1,6 +1,7 @@
 """Season 4 contract checks for the local import dry run.
 
-Warnings never rewrite a sheet. Disputed prior-option and re-sign cases stay pending.
+Warnings never rewrite a sheet. Disputed prior-option cases stay pending.
+An offseason signing of a player whose deal expired never uses up the re-signing (Jon, Dec 24).
 Unmatched identities stay unverified and are not classified as rookies.
 """
 from __future__ import annotations
@@ -100,14 +101,6 @@ def award_names(awards_by_season: dict, aliases: dict) -> set[str]:
     return names
 
 
-def is_returning_expired(note: str, deal: str) -> bool:
-    text = f"{note or ''} {deal or ''}".lower()
-    return bool(re.search(
-        r"deal ended|back on a|signed back|back from|returning|after his .* ended|after .* deal ended",
-        text,
-    ))
-
-
 def evaluate_contract(player: dict, context: dict) -> list[dict]:
     """Findings for one current contract. Does not change the stored row."""
     findings = []
@@ -144,13 +137,6 @@ def evaluate_contract(player: dict, context: dict) -> list[dict]:
             "code": "pending_prior_option",
             "player": gamertag or display,
             "detail": "Whether a prior exercised team option counts this season is pending cutcarter.",
-        })
-
-    if is_returning_expired(note, deal):
-        findings.append({
-            "code": "pending_resign",
-            "player": gamertag or display,
-            "detail": "Whether a returning expired player consumes the re-sign is pending cutcarter.",
         })
 
     kind = option_kind(deal)

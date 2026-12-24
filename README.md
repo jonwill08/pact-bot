@@ -351,8 +351,8 @@ switch GitHub league writes, and it refuses `--apply-migrations`.
 Unmatched identities stay unverified. Aliases are matched before a rookie check. Award
 eligibility uses every season in the pinned site awards. Caps are 12 plus titles. Roster
 counts exclude the captain and commissioner-confirmed benched players. Existing sheet
-warnings stay on the row. Prior exercised team options and returning expired players stay
-pending for cutcarter.
+warnings stay on the row. Prior exercised team options stay pending for
+cutcarter. Signing a player whose deal expired in the offseason never uses up a team's one re-signing.
 
 Rule fixtures for later frontend simulations: `tests/fixtures/league_rule_fixtures.json`.
 
