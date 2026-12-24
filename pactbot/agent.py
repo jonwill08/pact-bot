@@ -184,6 +184,7 @@ class Agent:
         self.memory = Memory(self)
         self.ids = Identity(self, league)
         self.media = None  # set by media.setup when the bot starts
+        self.game_center = None  # set by game_center_ui.setup when GAME_CENTER=1
 
     # ---------------- context ----------------
     def hidden(self) -> dict:
@@ -1232,6 +1233,8 @@ class Agent:
             return
         # From here on the outcome is decided: remove the approval before anything else can fail.
         await self._finish_pending(mid, change.get("kind", "?"))
+        if self.game_center is not None:
+            self.game_center.approved(change, done)
         try:
             if not done.committed:
                 text = done.message

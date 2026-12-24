@@ -564,6 +564,39 @@ The definitions mirror the site's Streaks page (`web/src/lib/streaks.ts` in pact
 
 
 
+## Game Center (captain ready board, off by default)
+
+A captain with five online runs `/ready`, another captain challenges from the post, and accepting books one or two of
+the pair's remaining regular-season games. Only an admin's normal box score approval counts a result. The bot is the only
+writer. The site reads `public.game_center_board()`, which returns team names, times and counts and nothing about people.
+
+**Turning it on, in this order.** Nothing below happens on deploy.
+
+1. Apply `migrations/009_game_center.sql` (needs 002 and 004). It only adds new private tables and one public read function.
+2. Set `GAME_CENTER=1` and restart. The commands appear, and still refuse everyone but admins.
+3. In the board channel the bot needs **View Channel**, **Send Messages**, **Embed Links** and **Read Message History**.
+   `/game-center-setup` checks these and names any that are missing.
+4. Run `/game-center-setup` with the season, games per pair, board channel, box score channel, and `on: True`.
+5. In pact-stats, set `VITE_PACT_GAME_CENTER=1` in `web/.env.production` to show Games > Game Center.
+
+**Who counts as a captain.** The person's Discord account must be confirmed by an admin (`links.json` `verified_by_id`) and
+their gamertag must be the captain in `pact_private.team_seasons` for that season. A name match alone is refused, and a
+replaced captain loses access as soon as that row changes.
+
+**Counts.** Games open to book = games per pair, minus approved regular-season games, minus games already booked. If the approved
+games can't be read, or the season doesn't match, booking pauses instead of guessing. A result that could belong to an
+earlier game goes to an admin.
+
+**For admins.** `/game-center-status` lists open bookings and anything unclear. `/game-center-resolve` attaches or detaches
+an approved game, dismisses a warning, or releases what's left, with a reason that is kept. None of them can change an
+approved game.
+
+**Turning it off.** `/game-center-setup` with `on: False` closes the board and keeps the history. Removing `GAME_CENTER`
+takes the commands away. `migrations/009_game_center_rollback.sql` deletes only Game Center's own tables and function.
+
+**Testing.** `pytest tests/test_game_center.py tests/test_game_center_discord.py` runs the rules on a throwaway Postgres
+and the whole button flow on a pretend Discord. Neither touches the network.
+
 ## My Pact gamertag requests
 
 Signed-in players without a verified gamertag submit a request directly from My Pact. The private request uses the Discord provider ID from Supabase Auth, never a nickname. Requests do not grant identity until a league admin approves.
