@@ -672,6 +672,7 @@ class Watcher:
                 await msg.reply(self.agent.NOT_SAVED, mention_author=False, allowed_mentions=none)
                 return
             await self.agent._edit_or_send(msg.channel, mid, f"Discarded after {msg.author.name}'s fix: no moves left. Nothing saved.")
+            await self.agent._clear_reactions(msg.channel, mid)
             return
         new = copy.deepcopy(self.agent.pending[mid])  # edit a copy: memory only changes once the fix is saved
         a = new["args"]

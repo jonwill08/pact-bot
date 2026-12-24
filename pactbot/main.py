@@ -159,6 +159,8 @@ async def run() -> None:
     async def on_ready():
         synced = await tree.sync(guild=guild)
         log.info("Logged in as %s; synced %d slash commands", client.user, len(synced))
+        if asker.enabled:
+            await asker.agent.catch_up_reactions(asker.ok)
         if media is not None:
             try:
                 await media.load()  # so the Answer button opens its form without waiting on the database

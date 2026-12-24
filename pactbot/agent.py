@@ -10,6 +10,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import discord
 import httpx
@@ -868,6 +869,9 @@ class Agent:
 
     async def register_pending(self, posted, entry: dict) -> bool:
         """Track a posted proposal. If it can't be saved, withdraw it so an unsaved approval can never be applied."""
+        ch_id = getattr(getattr(posted, "channel", None), "id", None)
+        if ch_id:
+            entry = {**entry, "channel": ch_id}  # where to look for reactions missed during a restart
         self.pending[posted.id] = entry
         if await self.save_pending():
             return True
@@ -1104,6 +1108,19 @@ class Agent:
             log.exception("couldn't edit the approval message")
         await channel.send(text[:2000], allowed_mentions=mentions)
 
+    async def _clear_reactions(self, channel, message_id: int) -> None:
+        """Take the reactions off a closed approval so it doesn't look open. Everyone's needs Manage Messages;
+        without it only the bot's own ✅ and ❌ go. Cosmetic: a failure never changes the outcome."""
+        try:
+            posted = await channel.fetch_message(message_id)
+            try:
+                await posted.clear_reactions()
+            except discord.Forbidden:
+                for emoji in (GOOD, BAD):
+                    await posted.remove_reaction(emoji, self.client.user)
+        except Exception as e:
+            log.info("couldn't clear the reactions on a closed approval (%s)", type(e).__name__)
+
     async def drop_pending(self, message_id: int, index: int, channel) -> bool:
         """Remove game `index` (1-based) from a batch approval and rewrite that message. False if it isn't one."""
         if message_id in self._claimed:
@@ -1121,17 +1138,20 @@ class Agent:
         sides = gone.get("sides") or [{}, {}]
         label = f"{sides[0].get('team', '?')} {sides[0].get('pts', '?')}–{sides[1].get('pts', '?')} {sides[1].get('team', '?')}"
         change.setdefault("dropped", []).append(label)
+        change["catch_up"] = "hold"  # a ✅ from before this edit was for different games
         if not await self.update_pending(message_id, change if games else None):
             await channel.send(self.NOT_SAVED, allowed_mentions=discord.AllowedMentions.none())
             return True
         if not games:
             await self._edit_or_send(channel, message_id, f"Nothing left to add. Cancelled.\nDropped: {label}")
+            await self._clear_reactions(channel, message_id)
             return True
         await self._edit_or_send(channel, message_id, approval_text(games, change["args"].get("flags"), known_players=set(self.league.all_players())))
         return True
 
     async def replace_move_preview(self, channel, mid, old, new, preview):
         """Caller claims mid. A Discord reaction identifies a message, never its revision."""
+        new = {k: v for k, v in new.items() if k != "catch_up"}  # a new message starts with no reactions
         try:
             posted = await channel.send(preview, allowed_mentions=discord.AllowedMentions.none())
         except discord.HTTPException:
@@ -1164,6 +1184,7 @@ class Agent:
             await self._edit_or_send(channel, posted.id, self.UNTRACKED)
             return False
         await self._edit_or_send(channel, mid, f"Superseded. Review the new proposal (message {posted.id}).")
+        await self._clear_reactions(channel, mid)
         try:
             await posted.add_reaction(GOOD)
             await posted.add_reaction(BAD)
@@ -1208,6 +1229,78 @@ class Agent:
             await self._decide(mid, emoji, user, channel)
         finally:
             self._claimed.discard(mid)
+
+    async def _set_catch_up(self, mid: int, value: str) -> None:
+        """Remember how reactions already on an open approval count after a restart (see catch_up_reactions)."""
+        entry = self.pending.get(mid)
+        if entry and entry.get("catch_up") != value:
+            await self.update_pending(mid, {**entry, "catch_up": value})
+
+    async def catch_up_reactions(self, allowed) -> int:
+        """Handle reactions admins added while the bot was offline. Discord doesn't resend those, so an approval
+        would look stuck. Each one goes through on_reaction, with the same checks as a live reaction.
+
+        A ✅ the bot already answered without publishing, or from before a game was dropped, is not replayed: the
+        bot asked for a new one (catch_up "hold"). If admins left reactions that disagree, or a number, there's no
+        telling which came last, so the approval stays open and the bot says so once (catch_up "mixed").
+        Returns how many approvals it acted on."""
+        if not await self.load_pending():
+            return 0
+        acted = 0
+        for mid in list(self.pending):
+            try:
+                acted += await self._catch_up_one(mid, allowed)
+            except Exception:
+                log.exception("couldn't check an open approval for missed reactions")
+        if acted:
+            log.info("handled %d approval(s) with reactions from while the bot was offline", acted)
+        return acted
+
+    async def _find_approval(self, mid: int, change: dict):
+        """(channel, message) of an open approval, or None. Older entries didn't save a channel: try the sources'."""
+        for ch_id in dict.fromkeys([change.get("channel"), *(s[0] for s in change.get("sources") or [])]):
+            if not ch_id:
+                continue
+            try:
+                channel = self.client.get_channel(ch_id) or await self.client.fetch_channel(ch_id)
+                return channel, await channel.fetch_message(mid)
+            except discord.HTTPException:
+                continue
+        return None
+
+    async def _catch_up_one(self, mid: int, allowed) -> bool:
+        change = self.pending.get(mid)
+        if not change or mid in self._claimed or change.get("catch_up") == "mixed":
+            return False
+        found = await self._find_approval(mid, change)
+        if not found:
+            log.warning("couldn't find the message of an open approval to check its reactions")
+            return False
+        channel, posted = found
+        by_emoji = {}  # emoji -> the first admin who added it
+        for reaction in posted.reactions:
+            emoji = str(reaction.emoji)
+            number = bool(drop_index(emoji)) and change.get("kind") == "add_games"
+            if emoji not in (GOOD, BAD) and not number:
+                continue
+            if change.get("catch_up") == "hold" and emoji != BAD:
+                continue
+            async for user in reaction.users():
+                if user.id != self.client.user.id and allowed(user):
+                    by_emoji[emoji] = user.id
+                    break
+        # A live reaction may have been handled, or the approval edited, while Discord was being read.
+        if not by_emoji or self.pending.get(mid) != change or mid in self._claimed:
+            return False
+        if len(by_emoji) > 1:
+            await self._set_catch_up(mid, "mixed")
+            await channel.send(f"An approval has more than one reaction from while I was offline ({' '.join(by_emoji)}), "
+                               f"so I left it open. Remove your reaction and add the one you want again. "
+                               f"{getattr(posted, 'jump_url', '')}".strip(), allowed_mentions=discord.AllowedMentions.none())
+            return False
+        (emoji, user_id), = by_emoji.items()
+        await self.on_reaction(SimpleNamespace(user_id=user_id, message_id=mid, channel_id=channel.id, emoji=emoji), allowed)
+        return True
 
     async def _editorial_after(self, change: dict, done: ApplyResult) -> None:
         """Queue review drafts after a confirmed save. Auto-publish stays off. Failures are only logged."""
@@ -1285,6 +1378,7 @@ class Agent:
                 await channel.send("Not cancelled: " + self.NOT_SAVED, allowed_mentions=none)
                 return
             await self._edit_or_send(channel, mid, f"Cancelled by {user.name}. Nothing " + ("saved." if change.get("kind") == "moves" else "added."))
+            await self._clear_reactions(channel, mid)
             return
         if not await self.approvals_durable():
             # Publishing without being able to record the outcome could let the same approval apply twice later.
@@ -1298,6 +1392,7 @@ class Agent:
             done = await self.apply(candidate, user.name)  # the approval stays pending until this succeeds
         except ApplyBlocked as e:
             log.warning("publish blocked: %s", e)
+            await self._set_catch_up(mid, "hold")
             await channel.send(f"Not published: {e}. Nothing changed. Drop that game with its number emoji "
                                f"(or reply `drop N`), or ❌ to cancel."[:2000], allowed_mentions=none)
             return
@@ -1305,6 +1400,7 @@ class Agent:
             log.exception("apply failed")
             status = getattr(getattr(e, "response", None), "status_code", None)
             err = type(e).__name__ + (f", HTTP {status}" if status else "")
+            await self._set_catch_up(mid, "hold")
             await channel.send(f"Publishing failed ({err}). Nothing was published and the approval is still open. "
                                f"React ✅ again to retry.", allowed_mentions=none)
             return
@@ -1312,12 +1408,14 @@ class Agent:
             if done.reapprove:
                 await self.replace_move_preview(channel, mid, change, candidate, done.preview)
                 return
+            await self._set_catch_up(mid, "hold")
             await channel.send(f"{done.message}.", allowed_mentions=none)
             return
         # From here on the outcome is decided: remove the approval before anything else can fail.
         await self._finish_pending(mid, change.get("kind", "?"))
         if self.game_center is not None:
             self.game_center.approved(change, done)
+        await self._clear_reactions(channel, mid)
         try:
             if not done.committed:
                 text = done.message
